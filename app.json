@@ -1,0 +1,31 @@
+{
+  "expo": {
+    "name": "Onenie Control",
+    "slug": "onenie-control",
+    "scheme": "oneniecontrol",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "platforms": ["android"],
+    "android": {
+      "package": "com.onenie.control",
+      "adaptiveIcon": {
+        "backgroundColor": "#0E111E",
+        "foregroundImage": "./assets/icon/onenie_icon_cuadrado_1024.png"
+      }
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-logo.png",
+          "imageWidth": 288,
+          "resizeMode": "contain",
+          "backgroundColor": "#0E111E"
+        }
+      ]
+    ],
+    "experiments": {"typedRoutes": true}
+  }
+}

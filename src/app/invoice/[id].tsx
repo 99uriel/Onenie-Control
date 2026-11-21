@@ -1,0 +1,2 @@
+import { Text, Pressable } from "react-native";import {router,useLocalSearchParams} from "expo-router";import {Screen} from "../../components/Screen";import {Heading} from "../../components/Heading";import {colors} from "../../theme/tokens";
+export default function Invoice(){const {id}=useLocalSearchParams<{id:string}>();return <Screen><Pressable accessibilityRole="button" onPress={()=>router.back()}><Text style={{color:colors.accent}}>‹ Volver</Text></Pressable><Heading title="Ficha de factura"/><Text style={{color:colors.secondary}}>Vista base · {id}</Text></Screen>}
