@@ -3,10 +3,12 @@
     "name": "Onenie Control",
     "slug": "onenie-control",
     "scheme": "oneniecontrol",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
-    "platforms": ["android"],
+    "platforms": [
+      "android"
+    ],
     "android": {
       "package": "com.onenie.control",
       "adaptiveIcon": {
@@ -24,8 +26,11 @@
           "resizeMode": "contain",
           "backgroundColor": "#0E111E"
         }
-      ]
+      ],
+      "expo-sqlite"
     ],
-    "experiments": {"typedRoutes": true}
+    "experiments": {
+      "typedRoutes": true
+    }
   }
 }

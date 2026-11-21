@@ -12,5 +12,8 @@ Do not put real invoices, XML/PDF documents, Excel downloads, databases, credent
 
 ## Architecture
 
-SQLite is intended to be the operational source of truth in a later stage. Graph/auth modules are only interfaces at Stage 0 until the tenant/TI test selects a supported flow.
+SQLite is the planned operational source of truth, and its Stage 1 foundation is in progress. The Entra ID and Graph flow is prepared for the tenant test; the app has not yet completed its own Graph connection.
 
+## Current progress
+
+See [`docs/ESTADO_ACTUAL.md`](./docs/ESTADO_ACTUAL.md) for the latest implementation and validation status.
