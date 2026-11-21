@@ -23,9 +23,10 @@ Fecha: 21 de noviembre de 2026. Este documento complementa los informes de Etapa
 
 ## Validación y pendientes
 
-- `npm run typecheck`: correcto después de agregar SQLite y el checklist persistente.
-- `expo run:android --device motorola_edge_70`: compilación local correcta e instalación en el Motorola Edge 70.
-- El development client no completó la conexión con Metro durante la última apertura porque el dispositivo estaba mostrando la cortina de notificaciones y se perdió el WebSocket. Se preparó el reenvío USB con `adb reverse tcp:8081 tcp:8081`; falta que el usuario vuelva a desbloquear y abrir la app para validar la migración en ejecución.
+- `npm run typecheck` y `npx expo export --platform android`: correctos con la navegación y SQLite actuales.
+- En el Motorola Edge 70, una apertura en frío desde el development client mostró el splash y avanzó al inicio; después se abrió Cierre y cargaron los cuatro checks predeterminados de noviembre de 2026.
+- La primera prueba en Cierre detectó una columna incorrecta en la consulta de creación de checks (`definition_id` en vez de `check_definitions.id`). Se corrigió sin borrar ni reiniciar la base; los cuatro checks siguieron disponibles después de cerrar y volver a abrir la app.
+- La prueba física usó el development client conectado a Metro por USB. No se generó ni instaló un APK nuevo para esta corrección; la versión nativa previamente instalada puede diferir de la versión `0.2.0` declarada en la configuración del proyecto.
 - La autenticación Entra y la prueba de archivo sintético siguen pendientes de una interacción del propietario; no se intentará introducir credenciales ni resolver MFA en su nombre.
 - Seis vulnerabilidades reportadas por `npm audit` siguen pendientes de una remediación compatible con SDK 57; no se aplicaron overrides ni cambios forzados.
 - No se incluyeron facturas, XML, PDF ni otros documentos empresariales. `.env.local`, `android/`, `.expo/`, `dist/` y `node_modules/` continúan excluidos de Git.

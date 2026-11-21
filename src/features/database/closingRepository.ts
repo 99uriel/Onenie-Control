@@ -47,7 +47,7 @@ async function ensurePeriodInTransaction(db: SQLiteDatabase, periodKey: string, 
   );
   await db.runAsync(
     `INSERT OR IGNORE INTO closing_checks (id, period_key, definition_id, is_completed)
-     SELECT definition_id || ':' || ?, ?, definition_id, 0
+     SELECT id || ':' || ?, ?, id, 0
      FROM check_definitions WHERE scope = 'CLOSING' AND is_active = 1`,
     periodKey,
     periodKey,
