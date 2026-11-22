@@ -6,7 +6,8 @@
   "scripts": {
     "start": "expo start",
     "android": "expo run:android",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "lint": "expo lint"
   },
   "dependencies": {
     "@expo-google-fonts/montserrat": "^0.4.2",
@@ -15,6 +16,8 @@
     "expo-constants": "~57.0.24",
     "expo-crypto": "~57.0.4",
     "expo-dev-client": "~57.0.21",
+    "expo-document-picker": "~57.0.3",
+    "expo-file-system": "~57.0.7",
     "expo-font": "~57.0.4",
     "expo-linking": "^57.0.14",
     "expo-router": "~57.0.31",
@@ -22,6 +25,8 @@
     "expo-sqlite": "~57.0.5",
     "expo-status-bar": "~57.0.1",
     "expo-web-browser": "~57.0.3",
+    "fast-xml-parser": "^5.12.1",
+    "fflate": "^0.8.3",
     "nativewind": "4.2.7",
     "react": "19.2.3",
     "react-dom": "19.2.3",
@@ -37,6 +42,8 @@
   "devDependencies": {
     "@types/react": "~19.2.0",
     "babel-preset-expo": "~57.0.0",
+    "eslint": "^9.0.0",
+    "eslint-config-expo": "~57.0.2",
     "tailwindcss": "^3.4.17",
     "typescript": "~6.0.3"
   }

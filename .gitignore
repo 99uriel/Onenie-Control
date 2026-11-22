@@ -14,9 +14,15 @@ ios/
 data/private/
 data/samples/
 *.xml
+!tests/synthetic-cfdi/factura-01.xml
+!tests/synthetic-cfdi/factura-02.xml
+!tests/synthetic-cfdi/factura-03.xml
+!tests/synthetic-cfdi/factura-04.xml
+!tests/synthetic-cfdi/factura-05.xml
 *.pdf
 *.xls
 *.xlsx
+!tests/synthetic-excel/control-demo.xlsx
 *.xlsm
 *.csv
 *.doc

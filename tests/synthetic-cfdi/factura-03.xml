@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<cfdi:Comprobante xmlns:cfdi="http://www.sat.gob.mx/cfd/4" xmlns:tfd="http://www.sat.gob.mx/TimbreFiscalDigital" Version="4.0" Serie="DEMO" Folio="1003" Fecha="2026-10-28T09:00:00" SubTotal="800.00" Moneda="MXN" Total="928.00" TipoDeComprobante="I" Exportacion="01" LugarExpedicion="00000">
+  <cfdi:Emisor Rfc="DEMO030303DD4" Nombre="Proveedor Ficticio Tres" RegimenFiscal="601" />
+  <cfdi:Receptor Rfc="DEMO010101BB2" Nombre="Onenie Ejemplo" DomicilioFiscalReceptor="00000" RegimenFiscalReceptor="601" UsoCFDI="G03" />
+  <cfdi:Conceptos><cfdi:Concepto ClaveProdServ="01010101" Cantidad="1" ClaveUnidad="E48" Descripcion="Servicio de ejemplo tres" ValorUnitario="800.00" Importe="800.00" ObjetoImp="02"><cfdi:Impuestos><cfdi:Traslados><cfdi:Traslado Base="800.00" Impuesto="002" TipoFactor="Tasa" TasaOCuota="0.160000" Importe="128.00" /></cfdi:Traslados></cfdi:Impuestos></cfdi:Concepto></cfdi:Conceptos>
+  <cfdi:Impuestos TotalImpuestosTrasladados="128.00"><cfdi:Traslados><cfdi:Traslado Base="800.00" Impuesto="002" TipoFactor="Tasa" TasaOCuota="0.160000" Importe="128.00" /></cfdi:Traslados></cfdi:Impuestos>
+  <cfdi:Complemento><tfd:TimbreFiscalDigital Version="1.1" UUID="33333333-3333-4333-8333-333333333333" FechaTimbrado="2026-10-28T09:00:05" RfcProvCertif="DEMO030303DD4" NoCertificadoSAT="00000000000000000000" SelloCFD="SINTETICO" NoCertificadoCFD="00000000000000000000" SelloSAT="SINTETICO" /></cfdi:Complemento>
+</cfdi:Comprobante>

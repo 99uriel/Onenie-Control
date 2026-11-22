@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<cfdi:Comprobante xmlns:cfdi="http://www.sat.gob.mx/cfd/4" xmlns:tfd="http://www.sat.gob.mx/TimbreFiscalDigital" Version="4.0" Serie="DEMO" Folio="1002" Fecha="2026-11-03T12:30:00" SubTotal="2500.00" Moneda="MXN" Total="2900.00" TipoDeComprobante="I" Exportacion="01" LugarExpedicion="00000">
+  <cfdi:Emisor Rfc="DEMO020202CC3" Nombre="Proveedor Ficticio Dos" RegimenFiscal="601" />
+  <cfdi:Receptor Rfc="DEMO010101BB2" Nombre="Onenie Ejemplo" DomicilioFiscalReceptor="00000" RegimenFiscalReceptor="601" UsoCFDI="G03" />
+  <cfdi:Conceptos><cfdi:Concepto ClaveProdServ="01010101" Cantidad="2" ClaveUnidad="H87" Descripcion="Material de ejemplo dos" ValorUnitario="1250.00" Importe="2500.00" ObjetoImp="02"><cfdi:Impuestos><cfdi:Traslados><cfdi:Traslado Base="2500.00" Impuesto="002" TipoFactor="Tasa" TasaOCuota="0.160000" Importe="400.00" /></cfdi:Traslados></cfdi:Impuestos></cfdi:Concepto></cfdi:Conceptos>
+  <cfdi:Impuestos TotalImpuestosTrasladados="400.00"><cfdi:Traslados><cfdi:Traslado Base="2500.00" Impuesto="002" TipoFactor="Tasa" TasaOCuota="0.160000" Importe="400.00" /></cfdi:Traslados></cfdi:Impuestos>
+  <cfdi:Complemento><tfd:TimbreFiscalDigital Version="1.1" UUID="22222222-2222-4222-8222-222222222222" FechaTimbrado="2026-11-03T12:30:05" RfcProvCertif="DEMO020202CC3" NoCertificadoSAT="00000000000000000000" SelloCFD="SINTETICO" NoCertificadoCFD="00000000000000000000" SelloSAT="SINTETICO" /></cfdi:Complemento>
+</cfdi:Comprobante>
