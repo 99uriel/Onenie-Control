@@ -2,7 +2,7 @@
 
 ## Abiertos
 
-1. **APK piloto local.** Compilar la variante normal con los cambios validados en la sintética y probar en el Motorola una actualización que conserve los datos. Verificar arranque sin Metro, importación mensual, ficha, OC e Inventario físico con una base seleccionada.
+1. **APK piloto local.** Compilación y pruebas de escritorio completas. En el Motorola, comprobar la firma de la instalación actual, actualizar sin desinstalar y verificar que siguen visibles registros previos. Abrir la app en frío sin Metro y probar importación mensual, ficha, OC e Inventario físico con una base seleccionada. La APK y los resultados están en docs/ESTADO_ACTUAL.md.
 2. **Conciliación de inventario.** Definir cómo comparar lo esperado con lo capturado por departamento y qué cuenta como faltante, sobrante o discrepancia. La captura y el Excel por jornada ya están validados.
 3. **Dependencias de Expo SDK 57.** La auditoría de producción mantiene tres avisos transitivos. Reanudar cuando SDK 57 admita `decode-uri-component` 0.5.1 y `minimatch` 11.0.1 o correcciones posteriores.
 4. **OneDrive y Entra ID.** Integración pausada. Al retomarla, validar el inicio de sesión propio de Onenie y las operaciones de Graph con datos sintéticos, incluido el respaldo verificable.
