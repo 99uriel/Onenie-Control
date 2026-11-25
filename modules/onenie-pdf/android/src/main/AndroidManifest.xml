@@ -1,0 +1,11 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <provider
+      android:name="expo.modules.oneniepdf.OnenieDocumentProvider"
+      android:authorities="${applicationId}.onenie.documents"
+      android:exported="false"
+      android:grantUriPermissions="true">
+      <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/onenie_document_paths" />
+    </provider>
+  </application>
+</manifest>

@@ -51,7 +51,7 @@ export async function assignInvoiceResponsible(
       management_period: string;
     }>(
       `SELECT i.responsible_id, r.name AS responsible_name, i.management_period
-       FROM invoices i LEFT JOIN responsibles r ON r.id = i.responsible_id WHERE i.id = ?`,
+       FROM invoices i LEFT JOIN responsibles r ON r.id = i.responsible_id WHERE i.id = ? AND i.reversed_at_utc IS NULL`,
       invoiceId,
     );
     if (!invoice) throw new Error("No se encontró la factura local.");

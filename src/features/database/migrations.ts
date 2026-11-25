@@ -1,6 +1,6 @@
 import type { SQLiteDatabase } from "expo-sqlite";
 
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 7;
 
 const INITIAL_SCHEMA = `
 CREATE TABLE suppliers (
@@ -545,6 +545,93 @@ export async function migrateDatabase(db: SQLiteDatabase): Promise<void> {
         BEFORE UPDATE OF expected_snapshot_json, expected_snapshot_sha256 ON inventory_sessions
         BEGIN SELECT RAISE(ABORT, 'inventory snapshot hash is immutable'); END;
         PRAGMA user_version = 4;
+      `);
+    });
+  }
+  if (currentVersion < 5) {
+    await db.withTransactionAsync(async () => {
+      await db.execAsync(`
+        ALTER TABLE invoices ADD COLUMN returned_reason TEXT;
+        ALTER TABLE invoices ADD COLUMN returned_at_utc TEXT;
+        CREATE TABLE invoice_purchase_orders (
+          invoice_id TEXT PRIMARY KEY NOT NULL REFERENCES invoices(id) ON DELETE RESTRICT,
+          document_id TEXT NOT NULL UNIQUE REFERENCES documents(id) ON DELETE RESTRICT,
+          base_minor INTEGER CHECK (base_minor >= 0),
+          taxes_minor INTEGER CHECK (taxes_minor >= 0),
+          withholdings_minor INTEGER CHECK (withholdings_minor >= 0),
+          total_minor INTEGER NOT NULL CHECK (total_minor >= 0),
+          invoice_total_minor INTEGER NOT NULL CHECK (invoice_total_minor >= 0),
+          difference_confirmed INTEGER NOT NULL CHECK (difference_confirmed IN (0, 1)),
+          recorded_at_utc TEXT NOT NULL,
+          CHECK (ABS(total_minor - invoice_total_minor) <= 100 OR difference_confirmed = 1)
+        );
+        PRAGMA user_version = 5;
+      `);
+    });
+  }
+  if (currentVersion < 6) {
+    await db.withTransactionAsync(async () => {
+      await db.execAsync(`
+        ALTER TABLE invoices ADD COLUMN reversed_at_utc TEXT;
+        DROP INDEX IF EXISTS invoices_uuid_unique;
+        CREATE UNIQUE INDEX invoices_uuid_unique ON invoices(uuid)
+          WHERE uuid IS NOT NULL AND reversed_at_utc IS NULL;
+        ALTER TABLE import_batches ADD COLUMN detailed INTEGER NOT NULL DEFAULT 0 CHECK (detailed IN (0, 1));
+        ALTER TABLE import_batches ADD COLUMN reversed_at_utc TEXT;
+        ALTER TABLE import_batches ADD COLUMN reversal_reason TEXT;
+        CREATE TABLE import_results (
+          id INTEGER PRIMARY KEY,
+          batch_id TEXT NOT NULL REFERENCES import_batches(id) ON DELETE RESTRICT,
+          kind TEXT NOT NULL CHECK (kind IN ('CREATED', 'MATCHED', 'UPDATED', 'ATTACHED', 'DUPLICATE', 'SKIPPED')),
+          invoice_id TEXT REFERENCES invoices(id) ON DELETE RESTRICT,
+          source_row INTEGER,
+          source_name TEXT,
+          uuid TEXT,
+          details TEXT
+        );
+        CREATE INDEX import_results_batch_kind_idx ON import_results(batch_id, kind);
+        CREATE INDEX import_results_invoice_idx ON import_results(invoice_id);
+        PRAGMA user_version = 6;
+      `);
+    });
+  }
+  if (currentVersion < 7) {
+    await db.withTransactionAsync(async () => {
+      await db.execAsync(`
+        CREATE TABLE vehicle_reference_sources (
+          id TEXT PRIMARY KEY NOT NULL,
+          filename TEXT NOT NULL,
+          imported_at_utc TEXT NOT NULL,
+          vehicle_count INTEGER NOT NULL CHECK (vehicle_count > 0),
+          invalid_rows INTEGER NOT NULL CHECK (invalid_rows >= 0)
+        );
+        CREATE TABLE vehicle_reference_units (
+          source_id TEXT NOT NULL REFERENCES vehicle_reference_sources(id) ON DELETE RESTRICT,
+          vin TEXT NOT NULL,
+          model TEXT NOT NULL,
+          color TEXT NOT NULL,
+          plate TEXT NOT NULL,
+          conflicted INTEGER NOT NULL CHECK (conflicted IN (0, 1)),
+          PRIMARY KEY (source_id, vin)
+        );
+        CREATE TABLE physical_inventory_rounds (
+          id TEXT PRIMARY KEY NOT NULL,
+          source_id TEXT NOT NULL REFERENCES vehicle_reference_sources(id) ON DELETE RESTRICT,
+          department TEXT NOT NULL CHECK (department IN ('AUTOS NUEVOS', 'SEMINUEVOS', 'HYP', 'SERVICIO')),
+          started_at_utc TEXT NOT NULL
+        );
+        CREATE TABLE physical_inventory_captures (
+          round_id TEXT NOT NULL REFERENCES physical_inventory_rounds(id) ON DELETE RESTRICT,
+          vin TEXT NOT NULL,
+          model TEXT NOT NULL,
+          color TEXT NOT NULL,
+          plate TEXT NOT NULL,
+          observation TEXT NOT NULL DEFAULT '',
+          reference_status TEXT NOT NULL CHECK (reference_status IN ('FOUND', 'UNLISTED', 'CONFLICT')),
+          captured_at_utc TEXT NOT NULL,
+          PRIMARY KEY (round_id, vin)
+        );
+        PRAGMA user_version = 7;
       `);
     });
   }

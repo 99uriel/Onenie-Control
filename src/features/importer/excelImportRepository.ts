@@ -4,10 +4,12 @@ import type { DocumentPickerAsset } from "expo-document-picker";
 import type { SQLiteDatabase } from "expo-sqlite";
 import { parseExcelControl, type ExcelControlRow } from "./excelControlParser";
 import { readControlWorkbook } from "./excelWorkbook";
+import { addImportResult } from "./importReviewRepository";
 
 const MAX_EXCEL_FILE_BYTES = 15 * 1024 * 1024;
 // Los lotes previos omitían el tipo escrito como «Ingreso». Se vuelven a conciliar una vez.
 const EXCEL_READER_VERSION = 2;
+
 export class ExcelInputError extends Error {}
 export type ExcelImportSummary = {
   batchId: string;
@@ -134,6 +136,7 @@ async function insertExcelInvoice(db: SQLiteDatabase, batchId: string, row: Exce
   if (!existingSupplier) await queueOperation(db, now, `supplier:${supplier.id}`, "supplier", supplier.id, { id: supplier.id, rfc: rfcNormalized, name: row.issuerName });
   await queueOperation(db, now, `invoice:${id}:excel:${batchId}`, "invoice", id, invoice);
   await appendEvent(db, now, id, batchId, "INVOICE_IMPORTED_FROM_EXCEL", { uuid: row.uuid, rowNumber: row.rowNumber, isCancelled: row.isCancelled });
+  return id;
 }
 
 async function matchExistingInvoice(db: SQLiteDatabase, batchId: string, invoice: {
@@ -203,16 +206,16 @@ async function reconcileExcelBatch(db: SQLiteDatabase, asset: DocumentPickerAsse
 
   // Claim the hash in the first write, before reading a snapshot of prior batches.
   const claim = await db.runAsync(
-    `INSERT INTO import_batches (id, sync_id, source_type, source_name, source_sha256, started_at_utc, completed_at_utc, status, summary_json)
-     SELECT ?, ?, 'EXCEL', ?, ?, ?, NULL, 'IN_PROGRESS', '{}'
+    `INSERT INTO import_batches (id, sync_id, source_type, source_name, source_sha256, started_at_utc, completed_at_utc, status, summary_json, detailed)
+     SELECT ?, ?, 'EXCEL', ?, ?, ?, NULL, 'IN_PROGRESS', '{}', 1
      WHERE NOT EXISTS (SELECT 1 FROM import_batches WHERE source_type = 'EXCEL' AND source_sha256 = ?
-                       AND status IN ('COMPLETED', 'COMPLETED_WITH_ERRORS') AND json_extract(summary_json, '$.readerVersion') = ?)`,
+                       AND reversed_at_utc IS NULL AND status IN ('COMPLETED', 'COMPLETED_WITH_ERRORS') AND json_extract(summary_json, '$.readerVersion') = ?)`,
     batchId, uuid(), asset.name.slice(0, 255), sourceHash, now, sourceHash, EXCEL_READER_VERSION,
   );
   if (claim.changes === 0) {
     const previous = await db.getFirstAsync<{ id: string; summary_json: string }>(
       `SELECT id, summary_json FROM import_batches WHERE source_type = 'EXCEL' AND source_sha256 = ?
-       AND status IN ('COMPLETED', 'COMPLETED_WITH_ERRORS') AND json_extract(summary_json, '$.readerVersion') = ?
+       AND reversed_at_utc IS NULL AND status IN ('COMPLETED', 'COMPLETED_WITH_ERRORS') AND json_extract(summary_json, '$.readerVersion') = ?
        ORDER BY started_at_utc, id LIMIT 1`, sourceHash, EXCEL_READER_VERSION,
     );
     if (!previous) throw new Error("No se encontró el resultado de la importación anterior.");
@@ -225,17 +228,30 @@ async function reconcileExcelBatch(db: SQLiteDatabase, asset: DocumentPickerAsse
       cfdi_status: string; cancellation_date: string | null; cancellation_detected_at_utc: string | null;
     }>(
       `SELECT id, uuid, issuer_rfc, invoice_date, total_minor, cfdi_status, cancellation_date, cancellation_detected_at_utc
-       FROM invoices WHERE uuid = ?`, row.uuid,
+       FROM invoices WHERE uuid = ? AND reversed_at_utc IS NULL`, row.uuid,
     );
+    const source = { uuid: row.uuid, sourceRow: row.rowNumber, sourceName: asset.name };
     if (existing) {
-      if (await matchExistingInvoice(db, batchId, existing, row, issues, now)) updatedCancellations += 1;
+      const issueCount = issues.length;
+      const updated = await matchExistingInvoice(db, batchId, existing, row, issues, now);
+      if (updated) updatedCancellations += 1;
+      if (issues.length === issueCount) {
+        await addImportResult(db, batchId, { ...source, kind: updated ? "UPDATED" : "MATCHED", invoiceId: existing.id });
+      }
       matched += 1;
     } else {
-      await insertExcelInvoice(db, batchId, row, now);
+      const invoiceId = await insertExcelInvoice(db, batchId, row, now);
+      await addImportResult(db, batchId, { ...source, kind: "CREATED", invoiceId });
       imported += 1;
     }
   }
 
+  for (const row of parsed.omitted) {
+    const original = row.uuid ? await db.getFirstAsync<{ id: string }>(
+      "SELECT id FROM invoices WHERE uuid = ? AND reversed_at_utc IS NULL", row.uuid,
+    ) : null;
+    await addImportResult(db, batchId, { ...row, invoiceId: original?.id, sourceRow: row.rowNumber, sourceName: asset.name });
+  }
   const summary = {
     readerVersion: EXCEL_READER_VERSION,
     sheetName: parsed.sheetName,

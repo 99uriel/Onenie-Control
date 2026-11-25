@@ -42,6 +42,7 @@ export default function Home(){
       const rows = await db.getAllAsync<LocalPeriod>(
         `SELECT management_period AS period, COUNT(*) AS invoice_count
          FROM invoices
+         WHERE reversed_at_utc IS NULL
          GROUP BY management_period
          ORDER BY management_period DESC`,
       );

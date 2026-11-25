@@ -1,7 +1,8 @@
 node_modules/
 .expo/
 dist/
-android/
+/android/
+/modules/onenie-pdf/android/build/
 ios/
 *.apk
 *.aab
@@ -20,6 +21,8 @@ data/samples/
 !tests/synthetic-cfdi/factura-04.xml
 !tests/synthetic-cfdi/factura-05.xml
 !tests/synthetic-inventory/instrumentation/AndroidManifest.xml
+!modules/onenie-pdf/android/src/main/AndroidManifest.xml
+!modules/onenie-pdf/android/src/main/res/xml/onenie_document_paths.xml
 *.pdf
 *.xls
 !tests/synthetic-excel/control-mensual-biff8.xls

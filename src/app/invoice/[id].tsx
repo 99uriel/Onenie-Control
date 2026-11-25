@@ -14,7 +14,12 @@ import {
   type ResponsibleOption,
 } from "../../features/database/responsibleAssignmentRepository";
 
+import { InvoiceDocuments, type InvoiceDocument } from "../../components/InvoiceDocuments";
+import { InvoiceWorkflow } from "../../components/InvoiceWorkflow";
+import { getPurchaseOrder } from "../../features/database/invoiceWorkflowRepository";
+
 type InvoiceDetails = {
+  returned_reason: string | null;
   uuid: string;
   issuer_rfc: string;
   issuer_name: string;
@@ -31,9 +36,6 @@ type InvoiceDetails = {
   administrative_status: string;
   responsible_name: string | null;
   responsible_id: string | null;
-  sha256: string | null;
-  original_name: string | null;
-  backup_status: string | null;
 };
 type Concept = { id: string; description: string; quantity: number | null; unit: string | null; amount_minor: number | null };
 
@@ -64,6 +66,8 @@ export default function Invoice() {
   const id = Array.isArray(params.id) ? params.id[0] : params.id;
   const db = useSQLiteContext();
   const [invoice, setInvoice] = useState<InvoiceDetails | null>(null);
+  const [order, setOrder] = useState<Awaited<ReturnType<typeof getPurchaseOrder>>>(null);
+  const [documents, setDocuments] = useState<InvoiceDocument[]>([]);
   const [concepts, setConcepts] = useState<Concept[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -82,17 +86,28 @@ export default function Invoice() {
         const result = await db.getFirstAsync<InvoiceDetails>(
           `SELECT i.uuid, i.issuer_rfc, i.issuer_name, i.series, i.folio, i.invoice_date, i.certification_date,
                   i.management_period, i.currency, i.subtotal_minor, i.tax_minor, i.total_minor, i.cfdi_status,
-                  i.administrative_status, i.responsible_id, r.name AS responsible_name, d.sha256, d.original_name, d.backup_status
-           FROM invoices i LEFT JOIN invoice_files f ON f.invoice_id = i.id AND f.file_kind = 'XML'
-           LEFT JOIN responsibles r ON r.id = i.responsible_id
-           LEFT JOIN documents d ON d.id = f.document_id WHERE i.id = ? LIMIT 1`,
+                  i.administrative_status, i.returned_reason, i.responsible_id, r.name AS responsible_name
+           FROM invoices i LEFT JOIN responsibles r ON r.id = i.responsible_id
+           WHERE i.id = ? AND i.reversed_at_utc IS NULL`,
           id ?? "",
         );
         const conceptRows = result && id ? await db.getAllAsync<Concept>("SELECT id, description, quantity, unit, amount_minor FROM invoice_concepts WHERE invoice_id = (SELECT id FROM invoices WHERE id = ?) ORDER BY line_number", id) : [];
-        const changes = id ? await getResponsibleChanges(db, id) : [];
+        const documentRows = result && id ? await db.getAllAsync<InvoiceDocument>(
+          `SELECT d.id, f.file_kind AS kind, d.original_name, d.local_uri, d.sha256, d.backup_status
+           FROM invoice_files f JOIN documents d ON d.id = f.document_id WHERE f.invoice_id = ?
+           UNION ALL
+           SELECT d.id, 'OC', d.original_name, d.local_uri, d.sha256, d.backup_status
+           FROM invoice_purchase_orders o JOIN documents d ON d.id = o.document_id WHERE o.invoice_id = ?
+           ORDER BY kind, original_name`,
+          id, id,
+        ) : [];
+        const changes = result && id ? await getResponsibleChanges(db, id) : [];
+        const savedOrder = result && id ? await getPurchaseOrder(db, id) : null;
         if (active) {
+          setOrder(savedOrder);
           setInvoice(result ?? null);
           setConcepts(conceptRows);
+          setDocuments(documentRows);
           setResponsibleHistory(changes);
           if (!result) setError("No se encontró esta factura en la base local.");
         }
@@ -135,10 +150,15 @@ export default function Invoice() {
   };
 
   return <Screen><Pressable accessibilityRole="button" onPress={() => router.back()}><Text style={{ color: colors.accent }}>‹ Volver a facturas</Text></Pressable><Heading title="Ficha de factura" />{loading && showLoadingSkeleton && !invoice ? <InvoiceDetailSkeleton /> : null}{error ? <Text accessibilityRole="alert" style={{ color: colors.pending }}>{error}</Text> : null}{invoice ? <>
-    <View style={{ padding: 16, borderRadius: 18, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, gap: 2 }}><Text style={{ color: colors.text, fontSize: 17, fontWeight: "700" }}>{invoice.issuer_name}</Text><Info label="RFC emisor" value={invoice.issuer_rfc} /><Info label="UUID" value={invoice.uuid} /><Info label="Folio" value={[invoice.series, invoice.folio].filter(Boolean).join("-") || "Sin folio"} /><Info label="Fecha fiscal (sin conversión de zona horaria)" value={invoice.invoice_date} /><Info label="Fecha de certificación" value={invoice.certification_date ?? "Sin dato"} /><Info label="Periodo de gestión" value={invoice.management_period} /></View>
+    <View style={{ padding: 16, borderRadius: 18, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, gap: 2 }}><Text style={{ color: colors.text, fontSize: 17, fontWeight: "700" }}>{invoice.issuer_name}</Text><Info label="RFC emisor" value={invoice.issuer_rfc} /><Info label="UUID" value={invoice.uuid} /><Info label="Folio" value={[invoice.series, invoice.folio].filter(Boolean).join("-") || "Sin folio"} /><Info label="Fecha de emisión fiscal" value={invoice.invoice_date} /><Info label="Fecha de certificación" value={invoice.certification_date ?? "Sin dato"} /><Info label="Periodo de gestión" value={invoice.management_period} /></View>
     <View style={{ padding: 16, borderRadius: 18, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, gap: 2 }}><Heading title="Importes" /><Info label="Subtotal" value={money(invoice.subtotal_minor, invoice.currency)} /><Info label="Impuestos trasladados" value={money(invoice.tax_minor, invoice.currency)} /><Info label="Total CFDI" value={money(invoice.total_minor, invoice.currency)} /></View>
+    <InvoiceDocuments documents={documents} />
+    {id ? <InvoiceWorkflow key={id} id={id} total={invoice.total_minor} currency={invoice.currency}
+      returnedReason={invoice.returned_reason} order={order}
+      canReturn={!invoice.returned_reason && invoice.cfdi_status !== "CANCELLED" && !["CLOSED", "CANCELLED_BY_SUPPLIER", "CANCELLED_VERIFIED"].includes(invoice.administrative_status)}
+      onSaved={() => setRefreshKey((value) => value + 1)} /> : null}
     {concepts.length ? <View style={{ padding: 16, borderRadius: 18, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, gap: 8 }}><Heading title="Conceptos" />{concepts.map((concept) => <Info key={concept.id} label={`${concept.quantity ?? ""} ${concept.unit ?? ""}`.trim() || "Concepto"} value={`${concept.description} · ${money(concept.amount_minor, invoice.currency)}`} />)}</View> : null}
-    <View style={{ padding: 16, borderRadius: 18, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, gap: 2 }}><Heading title="Archivo local" /><Info label="Nombre original" value={invoice.original_name ?? "No disponible"} /><Info label="SHA-256" value={invoice.sha256 ?? "No disponible"} /><Info label="Estado de respaldo" value={invoice.backup_status ?? "No disponible"} /><Info label="Estado CFDI" value={invoice.cfdi_status} /><Info label="Estado administrativo" value={invoice.administrative_status} /></View>
+    <View style={{ padding: 16, borderRadius: 18, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, gap: 2 }}><Heading title="Estado de la factura" /><Info label="Estado CFDI" value={invoice.cfdi_status} /><Info label="Estado administrativo" value={invoice.administrative_status} /></View>
     <View style={{ padding: 16, borderRadius: 18, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, gap: 10 }}><Heading title="Responsable" /><Text style={{ color: colors.text, fontSize: 14 }}>{invoice.responsible_name ?? "Por clasificar"}</Text><Pressable accessibilityRole="button" disabled={assignmentBusy} onPress={() => void openResponsiblePicker()} style={{ minHeight: 42, alignItems: "center", justifyContent: "center", borderRadius: 12, borderWidth: 1, borderColor: colors.accent, opacity: assignmentBusy ? 0.6 : 1 }}><Text style={{ color: colors.accent }}>{assignmentBusy ? "Abriendo catálogo…" : "Asignar o corregir responsable"}</Text></Pressable>{assignmentError ? <Text accessibilityRole="alert" style={{ color: colors.pending, fontSize: 12 }}>{assignmentError}</Text> : null}</View>
     {responsibleHistory.length ? <View style={{ padding: 16, borderRadius: 18, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, gap: 8 }}><Heading title="Historial de clasificación" />{responsibleHistory.map((event) => <View key={event.id} style={{ paddingVertical: 8, borderTopWidth: 1, borderTopColor: colors.border, gap: 4 }}><Text style={{ color: colors.secondary, fontSize: 12 }}>{changeDescription(event)}</Text><Text style={{ color: colors.muted, fontSize: 11 }}>{localDateTime(event.occurred_at_utc)}</Text></View>)}</View> : null}
     <Modal visible={responsiblePickerVisible} transparent animationType="slide" onRequestClose={() => setResponsiblePickerVisible(false)}>

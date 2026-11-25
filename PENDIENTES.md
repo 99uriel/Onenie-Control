@@ -1,9 +1,19 @@
 # Pendientes
 
-1. Con el Motorola disponible, actualizar solo la variante sintética con la APK mensual identificada en docs/ESTADO_ACTUAL.md. Importar el XLS BIFF8 ficticio, repetirlo y añadir un reporte acumulado. Verificar altas por UUID, aviso de repetición y conservación del seguimiento.
-2. Validar físicamente Code 39, Code 128 y PDF417 en Inventario. El QR ya se verificó.
-3. Flujo de factura y OC: devolución con motivo, PDF digital y comparación de importes con confirmación cuando la diferencia absoluta supere $1 MXN.
-4. Importación: detalle accionable por resultado, semáforo y reversión trazable de lote. Ficha: acciones XML/PDF, fecha de emisión, total y resguardo. Revisar gestión de responsables y exportación de autos físicos contra lo ya implementado.
-5. Revisar los avisos pendientes de dependencias cuando exista un parche compatible con SDK 57. OneDrive continúa pausado.
+## Abiertos
+
+1. **APK piloto local.** Compilar la variante normal con los cambios validados en la sintética y probar en el Motorola una actualización que conserve los datos. Verificar arranque sin Metro, importación mensual, ficha, OC e Inventario físico con una base seleccionada.
+2. **Conciliación de inventario.** Definir cómo comparar lo esperado con lo capturado por departamento y qué cuenta como faltante, sobrante o discrepancia. La captura y el Excel por jornada ya están validados.
+3. **Dependencias de Expo SDK 57.** La auditoría de producción mantiene tres avisos transitivos. Reanudar cuando SDK 57 admita `decode-uri-component` 0.5.1 y `minimatch` 11.0.1 o correcciones posteriores.
+4. **OneDrive y Entra ID.** Integración pausada. Al retomarla, validar el inicio de sesión propio de Onenie y las operaciones de Graph con datos sintéticos, incluido el respaldo verificable.
+5. **Pagos.** Completar la gestión de pagos desde la interfaz.
+
+## Validados en la APK sintética
+
+1. [x] Importación mensual validada en el Motorola con la variante sintética. Resultados del XLS BIFF8, repetición, acumulado y seguimiento en docs/ESTADO_ACTUAL.md.
+2. [x] Code 39, Code 128 y PDF417 validados con la cámara del Motorola en Inventario sintético. QR validado el 24 de noviembre.
+3. [x] Devolución con motivo, lectura de PDF digital, límites de $1.00 y $1.01 MXN y persistencia validados en el Motorola.
+4. [x] Detalle y semáforo, reversión y reimportación, apertura de XML/PDF y exportación del inventario sintético validados en el Motorola.
+5. [x] Captura de inventario físico por departamento, búsqueda de VIN y selector para compartir el Excel validados en el Motorola con datos ficticios.
 
 Resultados, identificación de la APK y comandos de prueba en docs/ESTADO_ACTUAL.md.

@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, AppState, Modal, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { StorageAccessFramework, deleteAsync } from "expo-file-system/legacy";
+import { physicalVehiclesCsv } from "../../features/inventory/physicalVehiclesCsv";
 import Constants from "expo-constants";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { useFocusEffect } from "expo-router";
 import { useSQLiteContext } from "expo-sqlite";
 import { Heading } from "../../components/Heading";
+import { PhysicalInventory } from "../../components/PhysicalInventory";
 import { Screen } from "../../components/Screen";
 import { colors } from "../../theme/tokens";
 import {
@@ -38,16 +41,13 @@ function Field({ label, value, onChangeText, placeholder, keyboardType }: {
 }
 
 export default function Inventario() {
-  if (Constants.expoConfig?.extra?.onenieSyntheticTest === true) return <InventarioSintetico />;
-  return <Screen>
-    <Heading title="Inventario" />
-    <View style={[card, { minHeight: 190, justifyContent: "center" }]}>
-      <Text style={{ color: colors.text, fontSize: 16, fontWeight: "600" }}>Disponible muy pronto</Text>
-    </View>
-  </Screen>;
+  const [showDemo, setShowDemo] = useState(false);
+  const synthetic = Constants.expoConfig?.extra?.onenieSyntheticTest === true;
+  if (synthetic && showDemo) return <InventarioSintetico onExit={() => setShowDemo(false)} />;
+  return <PhysicalInventory onDemo={synthetic ? () => setShowDemo(true) : undefined} />;
 }
 
-function InventarioSintetico() {
+function InventarioSintetico({ onExit }: { onExit: () => void }) {
   const db = useSQLiteContext();
   const [, requestPermission, getPermission] = useCameraPermissions();
   const [sessions, setSessions] = useState<InventorySession[]>([]);
@@ -226,6 +226,30 @@ function InventarioSintetico() {
     }
   }, [busy, db, details, location, markDiscrepancy, notes, observedColor, observedMake, observedModel, observedPlates, observedYear, refreshSessions, vin]);
 
+  const exporting = useRef(false);
+  const exportVehicles = async () => {
+    if (!details?.scans.length || exporting.current || busy) return;
+    exporting.current = true;
+    setBusy(true);
+    setError("");
+    setMessage("");
+    let uri: string | undefined;
+    try {
+      const folder = await StorageAccessFramework.requestDirectoryPermissionsAsync();
+      if (!folder.granted) return;
+      const name = `autos-fisicos-${Date.now()}`;
+      uri = await StorageAccessFramework.createFileAsync(folder.directoryUri, name, "text/csv");
+      await StorageAccessFramework.writeAsStringAsync(uri, physicalVehiclesCsv(details));
+      setMessage(`Exportación guardada. ${details.scans.length} autos físicos.`);
+    } catch {
+      if (uri) await deleteAsync(uri, { idempotent: true }).catch(() => undefined);
+      setError("No se pudo guardar el CSV de la jornada.");
+    } finally {
+      exporting.current = false;
+      setBusy(false);
+    }
+  };
+
   const finishSession = useCallback(() => {
     if (!details || details.session.status !== "OPEN" || busy) return;
     Alert.alert("Cerrar jornada", "La conciliación quedará guardada y no se podrán agregar más escaneos.", [
@@ -250,6 +274,9 @@ function InventarioSintetico() {
 
   return <Screen>
     <Heading title="Inventario" />
+    <Pressable accessibilityRole="button" onPress={onExit} style={{ minHeight: 44, justifyContent: "center" }}>
+      <Text style={{ color: colors.accent }}>Volver al inventario físico</Text>
+    </Pressable>
     <View style={card}>
       <Label>MODO SINTÉTICO AISLADO</Label>
       <Text style={{ color: colors.muted, fontSize: 13, lineHeight: 19 }}>La fuente real de órdenes no existe en este checkout. Estos VIN y vehículos son ficticios; esta jornada no se mezcla con facturas ni pagos.</Text>
@@ -295,6 +322,10 @@ function InventarioSintetico() {
       <Label>CONCILIACIÓN</Label>
       {details.scans.length ? details.scans.map((scan) => <View key={scan.id} style={{ paddingVertical: 10, borderTopWidth: 1, borderTopColor: colors.border, gap: 4 }}><Text style={{ color: scan.result === "MATCHED" ? colors.success : scan.result === "DISCREPANCY" ? colors.pending : colors.secondary, fontSize: 12, fontWeight: "600" }}>{scan.result === "MATCHED" ? "Conciliado" : scan.result === "DISCREPANCY" ? "Con discrepancia" : "Sobrante"} · {scan.vin_normalized}</Text><Text style={{ color: colors.muted, fontSize: 11 }}>{[scan.observed_make, scan.observed_model, scan.observed_color, scan.observed_plates, scan.location].filter(Boolean).join(" · ") || "Sin observaciones adicionales"}</Text><Text style={{ color: colors.muted, fontSize: 10 }}>{localDate(scan.scanned_at_utc)}</Text></View>) : <Text style={{ color: colors.muted, fontSize: 12 }}>Aún no hay unidades registradas.</Text>}
       {details.summary.missing > 0 ? <View style={{ gap: 6, paddingTop: 8 }}><Label>UNIDADES FALTANTES</Label>{missingUnits.map((unit) => <Text key={unit.id} style={{ color: colors.attention, fontSize: 11 }}>{unit.vin_normalized} · {unit.make} {unit.model}</Text>)}</View> : null}
+      {details.scans.length > 0 ? <Pressable accessibilityRole="button" disabled={busy} onPress={() => void exportVehicles()}
+        style={{ minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 12, backgroundColor: colors.surfaceAlt }}>
+        <Text style={{ color: colors.accent }}>Exportar autos físicos (CSV)</Text>
+      </Pressable> : null}
       {details.session.status === "OPEN" ? <Pressable accessibilityRole="button" disabled={busy} onPress={finishSession} style={{ minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 12, backgroundColor: colors.surfaceAlt }}><Text style={{ color: colors.text, fontWeight: "600" }}>Finalizar y cerrar jornada</Text></Pressable> : null}
     </View> : null}
 

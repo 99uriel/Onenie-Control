@@ -3,11 +3,13 @@ import { Directory, File, Paths } from "expo-file-system";
 import type { DocumentPickerAsset } from "expo-document-picker";
 import type { SQLiteDatabase } from "expo-sqlite";
 import { CfdiImportError, parseCfdiXml, type ParsedCfdi } from "./cfdiParser";
+import { addImportResult } from "./importReviewRepository";
 
 const MAX_XML_SIZE_BYTES = 15 * 1024 * 1024;
 const LOCAL_XML_RETENTION_MONTHS = 2;
 
 type PreparedItem = { asset: DocumentPickerAsset; parsed: ParsedCfdi; sha256: string; sizeBytes: number; localUri: string; existingInvoiceId?: string };
+
 type BatchError = { asset: DocumentPickerAsset; code: string; details: string; candidateInvoiceId?: string };
 export type XmlImportSummary = { batchId: string; selected: number; imported: number; duplicates: number; rejected: number };
 
@@ -287,7 +289,10 @@ export async function importCfdiXmlFiles(db: SQLiteDatabase, assets: DocumentPic
   const prepared: PreparedItem[] = [];
   const errors: BatchError[] = [];
   const copiedFiles: File[] = [];
-  let duplicates = 0;
+  const duplicates: { sourceName: string; uuid: string }[] = [];
+  const recordDuplicate = (item: PreparedItem) => {
+    duplicates.push({ sourceName: item.asset.name, uuid: item.parsed.uuid });
+  };
 
   for (const asset of assets) {
     try {
@@ -316,26 +321,26 @@ export async function importCfdiXmlFiles(db: SQLiteDatabase, assets: DocumentPic
   for (const item of prepared) {
     const previousHash = seenUuids.get(item.parsed.uuid);
     if (previousHash) {
-      if (previousHash === item.sha256) duplicates += 1;
+      if (previousHash === item.sha256) recordDuplicate(item);
       else errors.push({ asset: item.asset, code: "UUID_DUPLICADO_CON_CONTENIDO_DISTINTO", details: "El UUID ya aparece en este grupo con otro contenido; no se modificó ningún registro." });
       continue;
     }
     seenUuids.set(item.parsed.uuid, item.sha256);
-    if (seenHashes.has(item.sha256)) { duplicates += 1; continue; }
+    if (seenHashes.has(item.sha256)) { recordDuplicate(item); continue; }
     seenHashes.add(item.sha256);
-    const existingInvoice = await db.getFirstAsync<{ id: string; uuid: string }>("SELECT id, uuid FROM invoices WHERE uuid = ?", item.parsed.uuid);
+    const existingInvoice = await db.getFirstAsync<{ id: string; uuid: string }>("SELECT id, uuid FROM invoices WHERE uuid = ? AND reversed_at_utc IS NULL", item.parsed.uuid);
     if (existingInvoice) {
       const existingDoc = await db.getFirstAsync<{ id: string; sha256: string | null }>(
         `SELECT d.id, d.sha256 FROM documents d JOIN invoice_files f ON f.document_id = d.id WHERE f.invoice_id = ? AND f.file_kind = 'XML' LIMIT 1`,
         existingInvoice.id,
       );
-      if (existingDoc?.sha256 === item.sha256) duplicates += 1;
+      if (existingDoc?.sha256 === item.sha256) recordDuplicate(item);
       else if (existingDoc) errors.push({ asset: item.asset, code: "UUID_YA_REGISTRADO", details: "El UUID ya tiene un XML distinto; se requiere revisión manual.", candidateInvoiceId: existingInvoice.id });
       else candidates.push({ ...item, existingInvoiceId: existingInvoice.id });
       continue;
     }
-    const existingDocument = await db.getFirstAsync<{ id: string }>("SELECT id FROM documents WHERE sha256 = ?", item.sha256);
-    if (existingDocument) { duplicates += 1; continue; }
+    const existingDocument = await db.getFirstAsync<{ id: string }>("SELECT d.id FROM documents d JOIN invoice_files f ON f.document_id = d.id JOIN invoices i ON i.id = f.invoice_id WHERE d.sha256 = ? AND i.reversed_at_utc IS NULL", item.sha256);
+    if (existingDocument) { recordDuplicate(item); continue; }
     candidates.push(item);
   }
 
@@ -364,32 +369,41 @@ export async function importCfdiXmlFiles(db: SQLiteDatabase, assets: DocumentPic
   }
 
   const rejected = errors.length;
-  const summary = { selected: assets.length, imported: candidates.length, duplicates, rejected };
+  const summary = { selected: assets.length, imported: candidates.length, duplicates: duplicates.length, rejected };
   try {
-    await db.withTransactionAsync(async () => {
-      await db.runAsync(
-        `INSERT INTO import_batches (id, sync_id, source_type, source_name, started_at_utc, completed_at_utc, status, summary_json)
-         VALUES (?, ?, 'XML', ?, ?, ?, ?, ?)`,
+    await db.withExclusiveTransactionAsync(async (tx) => {
+      await tx.runAsync(
+        `INSERT INTO import_batches (id, sync_id, source_type, source_name, started_at_utc, completed_at_utc, status, summary_json, detailed)
+         VALUES (?, ?, 'XML', ?, ?, ?, ?, ?, 1)`,
         batchId, uuid(), assets.length === 1 ? assets[0]!.name.slice(0, 255) : `${assets.length} archivos XML`, now, new Date().toISOString(),
         rejected ? "COMPLETED_WITH_ERRORS" : "COMPLETED", JSON.stringify(summary),
       );
 
-      for (const item of errors) await recordImportError(db, batchId, item, now);
+      for (const item of errors) await recordImportError(tx, batchId, item, now);
       for (const item of candidates) {
-        const conflict = await db.getFirstAsync<{ id: string }>("SELECT id FROM invoices WHERE uuid = ?", item.parsed.uuid);
+        const conflict = await tx.getFirstAsync<{ id: string }>("SELECT id FROM invoices WHERE uuid = ? AND reversed_at_utc IS NULL", item.parsed.uuid);
+        const source = { uuid: item.parsed.uuid, sourceName: item.asset.name };
         if (item.existingInvoiceId) {
           if (conflict?.id !== item.existingInvoiceId) throw new Error("La factura relacionada cambió mientras se importaban los XML; vuelve a revisar la lista.");
-          const alreadyHasXml = await db.getFirstAsync<{ id: string }>("SELECT document_id AS id FROM invoice_files WHERE invoice_id = ? AND file_kind = 'XML' LIMIT 1", item.existingInvoiceId);
+          const alreadyHasXml = await tx.getFirstAsync<{ id: string }>("SELECT document_id AS id FROM invoice_files WHERE invoice_id = ? AND file_kind = 'XML' LIMIT 1", item.existingInvoiceId);
           if (alreadyHasXml) throw new Error("La factura ya tiene XML asociado; vuelve a revisar la lista antes de reintentar.");
-          await attachXmlToExcelInvoice(db, batchId, item, now);
+          await attachXmlToExcelInvoice(tx, batchId, item, now);
+          await addImportResult(tx, batchId, { ...source, kind: "ATTACHED", invoiceId: item.existingInvoiceId });
         } else {
           if (conflict) throw new Error("El UUID se registró mientras se importaban los archivos; vuelve a revisar la lista.");
-          await insertInvoiceAndRelations(db, batchId, item, now);
+          const { invoiceId } = await insertInvoiceAndRelations(tx, batchId, item, now);
+          await addImportResult(tx, batchId, { ...source, kind: "CREATED", invoiceId });
         }
       }
 
+      for (const duplicate of duplicates) {
+        const original = await tx.getFirstAsync<{ id: string }>(
+          "SELECT id FROM invoices WHERE uuid = ? AND reversed_at_utc IS NULL", duplicate.uuid,
+        );
+        await addImportResult(tx, batchId, { ...duplicate, invoiceId: original?.id, kind: "DUPLICATE" });
+      }
       const batch = { id: batchId, sourceType: "XML", summary };
-      await queueOperation(db, now, `import_batch:${batchId}`, "import_batch", batchId, batch);
+      await queueOperation(tx, now, `import_batch:${batchId}`, "import_batch", batchId, batch);
     });
   } catch (error) {
     for (const file of copiedFiles) {

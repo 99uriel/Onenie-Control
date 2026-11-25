@@ -171,7 +171,7 @@ export async function importResponsibleRulesCsv(
         `SELECT i.id, i.responsible_id, i.responsible_source
          FROM invoices i
          LEFT JOIN responsibles current ON current.id = i.responsible_id
-         WHERE UPPER(REPLACE(i.issuer_rfc, ' ', '')) = ?
+         WHERE UPPER(REPLACE(i.issuer_rfc, ' ', '')) = ? AND i.reversed_at_utc IS NULL
            AND i.responsible_source <> 'MANUAL'
            AND COALESCE(current.is_cash_handling, 0) = 0`,
         rule.issuerRfc,

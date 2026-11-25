@@ -21,11 +21,22 @@ require.extensions[".ts"] = (loaded, filename) => {
 const originalLoad = Module._load;
 Module._load = function (name, ...args) {
   if (name === "expo-file-system") {
-    return { File: class {
-      constructor(uri) { this.contents = inputs.get(uri); }
-      get size() { return this.contents.length; }
-      async bytes() { return this.contents; }
-    } };
+    return {
+      Paths: { document: "memory" },
+      Directory: class {
+        constructor(...parts) { this.uri = parts.join("/"); }
+        create() {}
+      },
+      File: class {
+        constructor(parent, name) { this.uri = name ? `${parent.uri}/${name}` : parent; }
+        get exists() { return inputs.has(this.uri); }
+        get size() { return inputs.get(this.uri)?.length ?? 0; }
+        async bytes() { return inputs.get(this.uri); }
+        async text() { return Buffer.from(await this.bytes()).toString(); }
+        copy(file) { inputs.set(file.uri, inputs.get(this.uri)); }
+        delete() { inputs.delete(this.uri); }
+      },
+    };
   }
   if (name === "expo-crypto") return { randomUUID, CryptoDigestAlgorithm: { SHA256: "SHA-256" }, digest: (alg, bytes) => webcrypto.subtle.digest(alg, bytes) };
   return originalLoad.call(this, name, ...args);
@@ -33,6 +44,8 @@ Module._load = function (name, ...args) {
 
 const { migrateDatabase } = require("../../src/features/database/migrations.ts");
 const { importExcelControl } = require("../../src/features/importer/excelImportRepository.ts");
+const { importCfdiXmlFiles } = require("../../src/features/importer/invoiceImportRepository.ts");
+const { getImportResults, listImportBatches, reverseImportBatch } = require("../../src/features/importer/importReviewRepository.ts");
 const db = new DatabaseSync(":memory:");
 async function transaction(operation) {
   db.exec("BEGIN IMMEDIATE");
@@ -140,9 +153,77 @@ try {
   assert.equal(byUuid(5), undefined);
   db.exec("DROP TRIGGER synthetic_failure");
   assert.equal((await importExcelControl(adapter, last)).imported, 1);
+  await assert.rejects(reverseImportBatch(adapter, "antiguo", "Histórico"), /anterior/);
+  await assert.rejects(reverseImportBatch(adapter, one.batchId, "Proteger seguimiento"), /seguimiento/);
+  await assert.rejects(reverseImportBatch(adapter, update.batchId, "Proteger cancelación"), /actualizó/);
+  const existingResults = await getImportResults(adapter, update.batchId, "EXCEL_EXISTING");
+  assert.deepEqual(existingResults.map((row) => row.kind), ["UPDATED", "ERROR"]);
+  const errors = await getImportResults(adapter, update.batchId, "ERROR");
+  assert.deepEqual(errors.map((row) => [row.sourceRow, row.errorCode, row.invoiceId]), [[3, "EXCEL_XML_DIFIERE", conflictingBefore.id]]);
+
+  const omitted = invoice(6);
+  omitted[9] = "P";
+  const reversible = workbook("reversible.xls", [invoice(7), invoice(7), omitted]);
+  const inserted = await importExcelControl(adapter, reversible);
+  assert.deepEqual((await getImportResults(adapter, inserted.batchId, null)).map((row) => row.kind), ["CREATED", "DUPLICATE", "SKIPPED"]);
+  const archivedId = byUuid(7).id;
+  await assert.rejects(reverseImportBatch(adapter, inserted.batchId, "  "), /motivo/);
+  db.exec(`CREATE TRIGGER synthetic_reversal_failure BEFORE INSERT ON sync_queue
+    WHEN NEW.payload_json LIKE '%IMPORT_BATCH_REVERSED%' BEGIN SELECT RAISE(ABORT,'reversion fallida'); END;`);
+  await assert.rejects(reverseImportBatch(adapter, inserted.batchId, "Lote equivocado"), /reversion fallida/);
+  assert.equal(byUuid(7).reversed_at_utc, null);
+  db.exec("DROP TRIGGER synthetic_reversal_failure");
+  await reverseImportBatch(adapter, inserted.batchId, "  Lote equivocado  ");
+  assert.ok(byUuid(7).reversed_at_utc);
+  assert.equal((await getImportResults(adapter, inserted.batchId, "CREATED"))[0].invoiceId, null);
+  assert.equal((await listImportBatches(adapter)).find((batch) => batch.id === inserted.batchId).reversal_reason, "Lote equivocado");
+  const event = get("SELECT payload_json FROM invoice_events WHERE event_type='IMPORT_BATCH_REVERSED'");
+  assert.deepEqual(JSON.parse(event.payload_json), {
+    batchId: inserted.batchId, reason: "Lote equivocado", invoices: [{ id: archivedId, uuid: uid(7) }],
+  });
+  await assert.rejects(reverseImportBatch(adapter, inserted.batchId, "Repetida"), /ya se revirtió/);
+  const reused = await importExcelControl(adapter, reversible);
+  assert.equal(reused.imported, 1);
+  assert.notEqual(reused.batchId, inserted.batchId);
+  const reusedId = get("SELECT id FROM invoices WHERE uuid=? AND reversed_at_utc IS NULL", uid(7)).id;
+  assert.notEqual(reusedId, archivedId);
+  await importExcelControl(adapter, workbook("acumulado-nuevo.xls", [invoice(7), invoice(8)]));
+  await assert.rejects(reverseImportBatch(adapter, reused.batchId, "Otro lote usa este UUID"), /referencias/);
+
+  const demoXml = fs.readFileSync(new URL("../synthetic-cfdi/factura-01.xml", import.meta.url), "utf8");
+  const now = new Date();
+  const period = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  const xml = { uri: "memory:qa.xml", name: "qa.xml" };
+  const corrupted = { uri: "memory:invalido.xml", name: "invalido.xml" };
+  inputs.set(xml.uri, Buffer.from(demoXml.replaceAll(/2026-11-(\d{2})/g, period + "-$1")));
+  inputs.set(corrupted.uri, Buffer.from("<invalido>"));
+  const xmlBatch = await importCfdiXmlFiles(adapter, [xml, xml, corrupted]);
+  assert.deepEqual([xmlBatch.imported, xmlBatch.duplicates, xmlBatch.rejected], [1,1,1]);
+  const xmlResults = await getImportResults(adapter, xmlBatch.batchId, null);
+  assert.deepEqual(xmlResults.map((row) => row.kind).sort(), ["CREATED", "DUPLICATE", "ERROR"]);
+  const xmlId = xmlResults.find((row) => row.kind === "CREATED").invoiceId;
+  assert.deepEqual((await getImportResults(adapter, xmlBatch.batchId, "XML_SAVED")).map((row) => row.invoiceId), [xmlId]);
+  assert.equal(xmlResults.find((row) => row.kind === "DUPLICATE").invoiceId, xmlId);
+  const xmlDocument = get("SELECT document_id FROM invoice_files WHERE invoice_id=?", xmlId).document_id;
+  await reverseImportBatch(adapter, xmlBatch.batchId, "Importación ficticia");
+  assert.equal(get("SELECT document_id FROM invoice_files WHERE invoice_id=?", xmlId).document_id, xmlDocument);
+  assert.equal((await importCfdiXmlFiles(adapter, [xml])).imported, 1);
+  const excelOrigin = await importExcelControl(adapter, workbook("origen-xml.xls", [invoice(9)]));
+  const attachment = { uri: "memory:adjunto.xml", name: "adjunto.xml" };
+  inputs.set(attachment.uri, Buffer.from(Buffer.from(inputs.get(xml.uri)).toString().replace("11111111-1111-4111-8111-111111111111", uid(9))));
+  const attachedBatch = await importCfdiXmlFiles(adapter, [attachment]);
+  assert.equal((await getImportResults(adapter, attachedBatch.batchId, "XML_SAVED"))[0].kind, "ATTACHED");
+  assert.equal(byUuid(9).source_batch_id, attachedBatch.batchId);
+  await assert.rejects(reverseImportBatch(adapter, excelOrigin.batchId, "Proteger XML asociado"), /seguimiento/);
+  await assert.rejects(reverseImportBatch(adapter, attachedBatch.batchId, "Proteger factura previa"), /actualizó/);
+
+  const paginated = await importExcelControl(adapter, workbook("varias-paginas.xlsx", Array(55).fill(omitted)));
+  assert.equal((await getImportResults(adapter, paginated.batchId, "SKIPPED", 0)).length, 51);
+  assert.deepEqual((await getImportResults(adapter, paginated.batchId, "SKIPPED", 1)).map((row) => row.sourceRow), [52, 53, 54, 55, 56]);
+
   assert.equal(get("PRAGMA integrity_check").integrity_check, "ok");
   assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
-  console.log("PASS Excel mensual: XLS/XLSX, lector histórico, SHA-256, concurrencia, conciliación por UUID, ausencias, cancelación y conflictos, vínculos, rollback y reintento.");
+  console.log("PASS Excel mensual: XLS/XLSX, lector histórico, SHA-256, concurrencia, conciliación por UUID, ausencias, cancelación y conflictos, vínculos, rollback y reintento. PASS historial y reversión Excel/XML, trazabilidad y protección de dependencias.");
 } finally {
   db.close();
   Module._load = originalLoad;

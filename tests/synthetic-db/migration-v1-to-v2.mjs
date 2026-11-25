@@ -42,8 +42,11 @@ const ruleCodes = legacyCodes.filter((code) => code !== "por_clasificar");
 try {
   db.exec(`
     PRAGMA foreign_keys = ON;
+    CREATE TABLE import_batches (id TEXT PRIMARY KEY NOT NULL);
     CREATE TABLE invoices (
       id TEXT PRIMARY KEY NOT NULL,
+      uuid TEXT,
+      source_batch_id TEXT,
       invoice_date TEXT NOT NULL,
       management_period TEXT NOT NULL,
       responsible_code TEXT NOT NULL CHECK (responsible_code IN ('cuentas_por_pagar', 'refacciones', 'auxiliar_contable', 'contadora', 'por_clasificar', 'caja_chica'))
@@ -76,7 +79,7 @@ try {
   }
 
   await migrateDatabase(adapter);
-  assert.equal(db.prepare("PRAGMA user_version").get().user_version, 4, "La base sintética debe quedar en el esquema actual 4.");
+  assert.equal(db.prepare("PRAGMA user_version").get().user_version, 7, "La base sintética debe quedar en el esquema actual 7.");
 
   const migratedInvoices = db.prepare(
     `SELECT i.id, i.legacy_responsible_code, r.code AS responsible_code, r.is_mine
@@ -115,10 +118,10 @@ try {
 
   const catalogCount = db.prepare("SELECT COUNT(*) AS count FROM responsibles").get().count;
   await migrateDatabase(adapter);
-  assert.equal(db.prepare("PRAGMA user_version").get().user_version, 4, "Una segunda apertura debe conservar el esquema 4.");
+  assert.equal(db.prepare("PRAGMA user_version").get().user_version, 7, "Una segunda apertura debe conservar el esquema 7.");
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM responsibles").get().count, catalogCount, "Una segunda apertura no debe duplicar responsables.");
 
-  console.log(`PASS: migración sintética v1→v4; se verificó el mapeo de responsables v2, ${migratedInvoices.length} facturas y ${migratedRules.length} reglas; reejecución idempotente; FK íntegras.`);
+  console.log(`PASS: migración sintética v1→v7; se verificó el mapeo de responsables v2, ${migratedInvoices.length} facturas y ${migratedRules.length} reglas; reejecución idempotente; FK íntegras.`);
 } finally {
   db.close();
 }

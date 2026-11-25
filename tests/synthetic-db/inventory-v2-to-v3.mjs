@@ -40,6 +40,7 @@ Module._load = function (request, parent, isMain) {
 
 const { migrateDatabase } = await loadTypeScript("src/features/database/migrations.ts");
 const inventory = await loadTypeScript("src/features/inventory/inventoryRepository.ts");
+const { physicalVehiclesCsv } = await loadTypeScript("src/features/inventory/physicalVehiclesCsv.ts");
 const responsibility = await loadTypeScript("src/features/database/responsibleAssignmentRepository.ts");
 const db = new DatabaseSync(":memory:");
 const adapter = {
@@ -59,8 +60,11 @@ try {
     PRAGMA foreign_keys = ON;
     CREATE TABLE periods (period_key TEXT PRIMARY KEY NOT NULL);
     CREATE TABLE responsibles (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, is_active INTEGER NOT NULL);
+    CREATE TABLE import_batches (id TEXT PRIMARY KEY NOT NULL);
     CREATE TABLE invoices (
       id TEXT PRIMARY KEY NOT NULL,
+      uuid TEXT,
+      source_batch_id TEXT,
       responsible_id TEXT REFERENCES responsibles(id),
       responsible_source TEXT NOT NULL,
       management_period TEXT NOT NULL,
@@ -98,7 +102,7 @@ try {
   `);
 
   await migrateDatabase(adapter);
-  assert.equal(db.prepare("PRAGMA user_version").get().user_version, 4);
+  assert.equal(db.prepare("PRAGMA user_version").get().user_version, 7);
   assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
   await migrateDatabase(adapter);
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name = 'inventory_sessions'").get().count, 1);
@@ -137,6 +141,12 @@ try {
   assert.equal(surplus.result, "SURPLUS");
   const details = await inventory.getInventorySessionDetails(adapter, sessionId);
   assert.deepEqual(details.summary, { matched: 1, discrepancy: 1, missing: 1, surplus: 1 });
+  const csv = physicalVehiclesCsv({ ...details, scans: details.scans.map((scan) => ({ ...scan, notes: '=Ejemplo "ficticio"' })) });
+  assert.equal(csv.charCodeAt(0), 0xfeff);
+  assert.equal(csv.trimEnd().split("\r\n").length, 4);
+  assert.ok(csv.includes('"Discrepancia"') && csv.includes('"Sobrante"') && csv.includes('"Conciliada"'));
+  assert.ok(!csv.includes(inventory.syntheticExpectedUnits[2].vin));
+  assert.ok(csv.includes(`"'=Ejemplo ""ficticio"""`));
   assert.equal(details.session.started_at_utc.endsWith("Z"), true);
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM sync_queue WHERE status = 'PENDIENTE'").get().count, 4);
 
@@ -151,7 +161,9 @@ try {
   assert.equal(await responsibility.assignInvoiceResponsible(adapter, "synthetic-invoice", "synthetic-area"), true);
   const history = await responsibility.getResponsibleChanges(adapter, "synthetic-invoice");
   assert.equal(history.length, 2);
-  assert.deepEqual(JSON.parse(history[0].payload_json), {
+  const areaChange = history.map((event) => JSON.parse(event.payload_json))
+    .find((payload) => payload.responsibleId === "synthetic-area");
+  assert.deepEqual(areaChange, {
     invoiceId: "synthetic-invoice", previousResponsibleId: "synthetic-uriel", previousResponsibleName: "Responsable sintético mío",
     responsibleId: "synthetic-area", responsibleName: "Área sintética", source: "MANUAL",
   });
@@ -180,6 +192,9 @@ try {
   try {
     legacyDb.exec(`
       PRAGMA foreign_keys = ON;
+      CREATE TABLE import_batches (id TEXT PRIMARY KEY NOT NULL);
+      CREATE TABLE invoices (id TEXT PRIMARY KEY NOT NULL, uuid TEXT, source_batch_id TEXT);
+      CREATE TABLE documents (id TEXT PRIMARY KEY NOT NULL);
       CREATE TABLE inventory_sessions (
         id TEXT PRIMARY KEY NOT NULL, sync_id TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
         source_type TEXT NOT NULL, status TEXT NOT NULL, expected_snapshot_json TEXT NOT NULL,
@@ -204,14 +219,14 @@ try {
       (id, sync_id, name, source_type, status, expected_snapshot_json, expected_snapshot_sha256, started_at_utc)
       VALUES ('legacy-session', 'legacy-sync', 'Jornada previa', 'SYNTHETIC_DEMO', 'CLOSED', '[]', 'synthetic-hash', '2026-11-23T00:00:00.000Z')`).run();
     await migrateDatabase(legacyAdapter);
-    assert.equal(legacyDb.prepare("PRAGMA user_version").get().user_version, 4);
+    assert.equal(legacyDb.prepare("PRAGMA user_version").get().user_version, 7);
     assert.equal(legacyDb.prepare("SELECT snapshot_sealed FROM inventory_sessions WHERE id = 'legacy-session'").get().snapshot_sealed, 1);
     await migrateDatabase(legacyAdapter);
     assert.throws(() => legacyDb.prepare("UPDATE inventory_sessions SET expected_snapshot_sha256 = 'changed' WHERE id = 'legacy-session'").run(), /immutable/);
   } finally {
     legacyDb.close();
   }
-  console.log("PASS: migración sintética v2→v4; snapshot sellado; conciliación MATCH/DISCREPANCIA/FALTANTE/SOBRANTE; duplicado sin eventos/cola; cierre; reasignación manual e historial transaccional.");
+  console.log("PASS: migración sintética v2→v7; snapshot sellado; conciliación MATCH/DISCREPANCIA/FALTANTE/SOBRANTE; duplicado sin eventos/cola; cierre; reasignación manual e historial transaccional.");
 } finally {
   Module._load = originalLoad;
   db.close();

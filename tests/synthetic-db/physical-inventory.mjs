@@ -1,0 +1,119 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
+import { DatabaseSync } from "node:sqlite";
+
+const require = createRequire(import.meta.url);
+const Module = require("node:module");
+const ts = require("typescript");
+const xlsx = require("xlsx");
+require.extensions[".ts"] = (loaded, filename) => {
+  const { outputText } = ts.transpileModule(fs.readFileSync(filename, "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  loaded._compile(outputText, filename);
+};
+const load = Module._load;
+Module._load = function (name, ...args) {
+  return name === "expo-crypto" ? { randomUUID } : load.call(this, name, ...args);
+};
+
+const { migrateDatabase } = require("../../src/features/database/migrations.ts");
+const { readInventoryWorkbook, buildPhysicalInventoryExcel } = require("../../src/features/inventory/physicalInventoryWorkbook.ts");
+const {
+  latestVehicleReference, storeVehicleReference, startPhysicalRound, lookupPhysicalVin, savePhysicalCapture, listPhysicalCaptures,
+} = require("../../src/features/inventory/physicalInventoryRepository.ts");
+const db = new DatabaseSync(":memory:");
+const transact = async (action) => {
+  db.exec("BEGIN IMMEDIATE");
+  try { await action(adapter); db.exec("COMMIT"); }
+  catch (error) { db.exec("ROLLBACK"); throw error; }
+};
+const adapter = {
+  execAsync: async (sql) => db.exec(sql),
+  runAsync: async (sql, ...values) => db.prepare(sql).run(...values),
+  getFirstAsync: async (sql, ...values) => db.prepare(sql).get(...values) ?? null,
+  getAllAsync: async (sql, ...values) => db.prepare(sql).all(...values),
+  withTransactionAsync: transact,
+  withExclusiveTransactionAsync: transact,
+  prepareAsync: async (sql) => {
+    const statement = db.prepare(sql);
+    return { executeAsync: async (...values) => statement.run(...values), finalizeAsync: async () => {} };
+  },
+};
+
+const known = "SYNTH000000000011";
+const conflict = "SYNTH000000000012";
+const notCaptured = "SYNTH000000000013";
+const missing = "SYNTH000000000019";
+const row = (model, vin, plate, color) => {
+  const cells = [];
+  cells[8] = "Dato ficticio fuera de alcance";
+  cells[9] = model;
+  cells[10] = vin;
+  cells[11] = plate;
+  cells[13] = "Nota histórica fuera de alcance";
+  cells[69] = color;
+  cells[70] = "Color secundario";
+  return cells;
+};
+const header = row("Modelo", "Número de Serie", "Placas", "Color1");
+header[70] = "Color 2";
+const sheets = [
+  ["Título del reporte"],
+  header,
+  row("Modelo Demo", known, "001ABC", "Blanco"),
+  row("MODELO DEMO", known.toLowerCase(), "001ABC", "BLANCO"),
+  row("Modelo conflicto", conflict, ".", "Azul"),
+  row("Modelo conflicto", conflict, ".", "Rojo"),
+  row("Modelo sin capturar", notCaptured, ".", "."),
+  row("VIN truncado", "DEMO-1", ".", "."),
+];
+const workbook = xlsx.utils.book_new();
+xlsx.utils.book_append_sheet(workbook, xlsx.utils.aoa_to_sheet([["Portada ficticia"]]), "Portada");
+xlsx.utils.book_append_sheet(workbook, xlsx.utils.aoa_to_sheet(sheets), "Órdenes");
+const xls = xlsx.write(workbook, { bookType: "biff8", type: "buffer" });
+const { vehicles, invalidRows } = readInventoryWorkbook(xls);
+assert.equal(invalidRows, 1);
+assert.equal(vehicles.length, 3);
+assert.deepEqual(vehicles.find((item) => item.vin === known), { vin: known, model: "Modelo Demo", plate: "001ABC", color: "Blanco", conflicted: false });
+assert.equal(vehicles.find((item) => item.vin === conflict).conflicted, true);
+assert.equal(vehicles.find((item) => item.vin === conflict).color, "");
+assert.deepEqual(readInventoryWorkbook(xlsx.write(workbook, { bookType: "xlsx", type: "buffer" })).vehicles, vehicles);
+
+await migrateDatabase(adapter);
+const initial = await storeVehicleReference(adapter, "muestra.xls", vehicles, invalidRows);
+const round = await startPhysicalRound(adapter, initial.id, "SERVICIO");
+const later = await storeVehicleReference(adapter, "actualizada.xls", vehicles.map((item) => ({ ...item, color: "Negro" })), 0);
+assert.equal((await latestVehicleReference(adapter)).id, later.id);
+assert.equal((await lookupPhysicalVin(adapter, round, known)).color, "Blanco");
+assert.equal(await lookupPhysicalVin(adapter, round, missing), null);
+await savePhysicalCapture(adapter, round, { vin: known, model: "Modelo Demo", color: "Blanco", plate: "001ABC", observation: "Confirmado" });
+await savePhysicalCapture(adapter, round, { vin: missing, model: "Manual", color: "", plate: "", observation: "Sin placas" });
+await savePhysicalCapture(adapter, round, { vin: conflict, model: "Modelo conflicto", color: "Rojo", plate: "", observation: "=Nota literal" });
+await assert.rejects(savePhysicalCapture(adapter, round, { vin: missing, model: "", color: "", plate: "", observation: "" }), /ya fue capturado/);
+const other = await startPhysicalRound(adapter, initial.id, "HYP");
+assert.deepEqual(await listPhysicalCaptures(adapter, other), []);
+const captures = await listPhysicalCaptures(adapter, round);
+assert.equal(captures.length, 3);
+const output = buildPhysicalInventoryExcel("SERVICIO", captures);
+const result = xlsx.read(output, { type: "array" });
+assert.deepEqual(result.SheetNames, ["SERVICIO"]);
+const sheet = result.Sheets.SERVICIO;
+const table = xlsx.utils.sheet_to_json(sheet, { header: 1 });
+assert.deepEqual(table[0], ["MODELO", "COLOR", "PLACA", "VIN", "OBSERVACIÓN"]);
+assert.deepEqual(table.find((item) => item[3] === known), ["Modelo Demo", "Blanco", "001ABC", known, "Confirmado"]);
+assert.equal(table.find((item) => item[3] === missing)[4], "Sin registro en la base · Sin placas");
+assert.equal(table.find((item) => item[3] === conflict)[4], "Datos distintos en la base · =Nota literal");
+assert.ok(!table.some((item) => item[3] === notCaptured));
+assert.ok(!Object.values(sheet).some((cell) => cell?.f));
+assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+db.close();
+
+if (process.argv[2]) fs.writeFileSync(process.argv[2], xls);
+if (process.argv[3]) {
+  const local = readInventoryWorkbook(fs.readFileSync(process.argv[3]));
+  console.log("Archivo de referencia validado localmente. VIN únicos:", local.vehicles.length, "Filas omitidas:", local.invalidRows);
+}
+console.log("PASS inventario físico: XLS/XLSX, Color1, jornadas por área, base fija, VIN observado, exportación XLSX y resguardo local.");

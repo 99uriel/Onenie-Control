@@ -13,7 +13,7 @@ export type ExcelControlRow = {
   cancellationDate: string | null;
 };
 export type ExcelRowIssue = { rowNumber: number; code: string; details: string; uuid?: string };
-export type ParsedExcelControl = { rows: ExcelControlRow[]; issues: ExcelRowIssue[]; skippedTypes: number; duplicates: number; sheetName: string };
+export type ParsedExcelControl = { rows: ExcelControlRow[]; issues: ExcelRowIssue[]; skippedTypes: number; duplicates: number; sheetName: string; omitted: { rowNumber: number; kind: "SKIPPED" | "DUPLICATE"; uuid?: string; details?: string }[] };
 
 function normalizeHeader(value: string) {
   return value.trim().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/gi, " ").trim().toLowerCase();
@@ -106,6 +106,7 @@ export function parseExcelControl(rows: XlsxRow[], sheetName: string): ParsedExc
   const issues: ExcelRowIssue[] = [];
   const parsedRows: ExcelControlRow[] = [];
   const seen = new Map<string, string>();
+  const omitted: ParsedExcelControl["omitted"] = [];
   let skippedTypes = 0;
   let duplicates = 0;
 
@@ -114,7 +115,11 @@ export function parseExcelControl(rows: XlsxRow[], sheetName: string): ParsedExc
     if (!hasData) continue;
     const type = normalizeHeader(row.cells[9] ?? "");
     if (!type) { issues.push({ rowNumber: row.rowNumber, code: "TIPO_CFDI_VACIO", details: "Falta el tipo CFDI en la columna J." }); continue; }
-    if (["p", "pago", "e", "egreso", "t", "traslado", "n", "nomina"].includes(type)) { skippedTypes += 1; continue; }
+    if (["p", "pago", "e", "egreso", "t", "traslado", "n", "nomina"].includes(type)) {
+      skippedTypes += 1;
+      omitted.push({ rowNumber: row.rowNumber, kind: "SKIPPED", details: `Tipo CFDI: ${type}` });
+      continue;
+    }
     if (type !== "i" && type !== "ingreso") {
       issues.push({ rowNumber: row.rowNumber, code: "TIPO_CFDI_DESCONOCIDO", details: "El tipo de CFDI de la columna J no se reconoce." });
       continue;
@@ -123,7 +128,11 @@ export function parseExcelControl(rows: XlsxRow[], sheetName: string): ParsedExc
       const parsed = parseRow(row);
       const previous = seen.get(parsed.uuid);
       if (previous !== undefined) {
-        if (previous === comparisonKey(parsed)) { duplicates += 1; continue; }
+        if (previous === comparisonKey(parsed)) {
+          duplicates += 1;
+          omitted.push({ rowNumber: row.rowNumber, kind: "DUPLICATE", uuid: parsed.uuid });
+          continue;
+        }
         issues.push({ rowNumber: row.rowNumber, code: "UUID_DUPLICADO_EN_EXCEL", details: "El UUID aparece más de una vez con datos distintos; la fila requiere revisión.", uuid: parsed.uuid });
         continue;
       }
@@ -134,5 +143,5 @@ export function parseExcelControl(rows: XlsxRow[], sheetName: string): ParsedExc
     }
   }
 
-  return { rows: parsedRows, issues, skippedTypes, duplicates, sheetName };
+  return { rows: parsedRows, issues, skippedTypes, duplicates, sheetName, omitted };
 }

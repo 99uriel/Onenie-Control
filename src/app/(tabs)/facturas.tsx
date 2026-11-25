@@ -31,7 +31,7 @@ type InvoiceRow = {
 };
 
 const filterSql: Record<string, string> = {
-  "Para enviar a pago": "i.administrative_status IN ('REGISTERED', 'IN_PROCESS') AND COALESCE(t.sent_to_payment, 0) = 0",
+  "Para enviar a pago": "i.returned_at_utc IS NULL AND i.administrative_status IN ('REGISTERED', 'IN_PROCESS') AND COALESCE(t.sent_to_payment, 0) = 0",
   "Esperando pago": "COALESCE(t.sent_to_payment, 0) = 1 AND COALESCE(p.paid_minor, 0) < i.total_minor",
   "Sin póliza": "COALESCE(t.has_accounting_entry, 0) = 0",
   "Sin OC": "COALESCE(t.purchase_order_status, 'PENDING') IN ('PENDING', 'MISSING') AND i.cfdi_status <> 'CANCELLED' AND i.administrative_status NOT IN ('CANCELLED_BY_SUPPLIER', 'CANCELLED_VERIFIED') AND NOT EXISTS (SELECT 1 FROM responsibles cash WHERE cash.id = i.responsible_id AND cash.is_cash_handling = 1)",
@@ -44,7 +44,7 @@ function money(minor: number, currency: string) {
 }
 
 function statusLabel(status: string) {
-  const labels: Record<string, string> = { RECEIVED: "Recibida", PENDING_REGISTRATION: "Pendiente de registro", REGISTERED: "Registrada", IN_PROCESS: "En proceso", CLOSED: "Cerrada", CANCELLED_BY_SUPPLIER: "Cancelada por proveedor", CANCELLED_VERIFIED: "Cancelación verificada" };
+  const labels: Record<string, string> = { RETURNED: "Devuelta", RECEIVED: "Recibida", PENDING_REGISTRATION: "Pendiente de registro", REGISTERED: "Registrada", IN_PROCESS: "En proceso", CLOSED: "Cerrada", CANCELLED_BY_SUPPLIER: "Cancelada por proveedor", CANCELLED_VERIFIED: "Cancelación verificada" };
   return labels[status] ?? status;
 }
 
@@ -65,7 +65,7 @@ export default function Facturas() {
       setLoading(true);
       setLoadError("");
       try {
-        const conditions: string[] = [];
+        const conditions = ["i.reversed_at_utc IS NULL"];
         const values: (string | number)[] = [];
         conditions.push(`(${segmentSql[segment]})`);
         if (filter !== "Todas") conditions.push(`(${filterSql[filter]})`);
@@ -78,7 +78,7 @@ export default function Facturas() {
         const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
         const result = await db.getAllAsync<InvoiceRow>(
           `SELECT i.id, i.uuid, i.issuer_name, i.folio, i.invoice_date, i.management_period, i.total_minor,
-                  i.currency, i.administrative_status, COALESCE(t.has_accounting_entry, 0) AS has_accounting_entry,
+                  i.currency, CASE WHEN i.returned_at_utc IS NOT NULL AND i.cfdi_status <> 'CANCELLED' THEN 'RETURNED' ELSE i.administrative_status END AS administrative_status, COALESCE(t.has_accounting_entry, 0) AS has_accounting_entry,
                   COALESCE(t.sent_to_payment, 0) AS sent_to_payment,
                   EXISTS (SELECT 1 FROM invoice_files f WHERE f.invoice_id = i.id AND f.file_kind = 'XML') AS has_xml,
                   COALESCE(p.paid_minor, 0) AS paid_minor
