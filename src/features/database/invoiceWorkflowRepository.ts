@@ -16,23 +16,23 @@ export function compareOrderTotal(invoiceTotal: number, orderTotal: number) {
   return { difference, requiresConfirmation: Math.abs(difference) > 100 };
 }
 
-async function recordEvent(
-  tx: SQLiteDatabase, invoiceId: string, eventType: string, payload: object, now: string,
+export async function recordEvent(
+  tx: SQLiteDatabase, invoiceId: string, eventType: string, payload: object, now: string, paymentId: string | null = null,
 ) {
   const event = {
     id: Crypto.randomUUID(), sync_id: Crypto.randomUUID(), entity_type: "invoice",
-    entity_id: invoiceId, invoice_id: invoiceId, event_type: eventType,
+    entity_id: invoiceId, invoice_id: invoiceId, payment_id: paymentId, event_type: eventType,
     occurred_at_utc: now, payload_json: JSON.stringify(payload),
   };
   await tx.runAsync(
-    `INSERT INTO invoice_events (id, sync_id, entity_type, entity_id, invoice_id, event_type, occurred_at_utc, payload_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    event.id, event.sync_id, event.entity_type, invoiceId, invoiceId, eventType, now, event.payload_json,
+    `INSERT INTO invoice_events (id, sync_id, entity_type, entity_id, invoice_id, event_type, occurred_at_utc, payload_json, payment_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    event.id, event.sync_id, event.entity_type, invoiceId, invoiceId, eventType, now, event.payload_json, paymentId,
   );
   await enqueue(tx, "invoice_event", event.id, event, now);
 }
 
-async function enqueue(tx: SQLiteDatabase, kind: string, id: string, payload: object, now: string) {
+export async function enqueue(tx: SQLiteDatabase, kind: string, id: string, payload: object, now: string) {
   await tx.runAsync(
     `INSERT INTO sync_queue (id, idempotency_key, entity_type, entity_id, operation, payload_json, created_at_utc, updated_at_utc)
      VALUES (?, ?, ?, ?, 'UPSERT', ?, ?, ?)`,

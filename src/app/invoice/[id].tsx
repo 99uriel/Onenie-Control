@@ -16,6 +16,7 @@ import {
 
 import { InvoiceDocuments, type InvoiceDocument } from "../../components/InvoiceDocuments";
 import { InvoiceWorkflow } from "../../components/InvoiceWorkflow";
+import { InvoicePayments } from "../../components/InvoicePayments";
 import { getPurchaseOrder } from "../../features/database/invoiceWorkflowRepository";
 
 type InvoiceDetails = {
@@ -157,6 +158,7 @@ export default function Invoice() {
       returnedReason={invoice.returned_reason} order={order}
       canReturn={!invoice.returned_reason && invoice.cfdi_status !== "CANCELLED" && !["CLOSED", "CANCELLED_BY_SUPPLIER", "CANCELLED_VERIFIED"].includes(invoice.administrative_status)}
       onSaved={() => setRefreshKey((value) => value + 1)} /> : null}
+    {id ? <InvoicePayments key={id} id={id} invoiceRefresh={refreshKey} /> : null}
     {concepts.length ? <View style={{ padding: 16, borderRadius: 18, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, gap: 8 }}><Heading title="Conceptos" />{concepts.map((concept) => <Info key={concept.id} label={`${concept.quantity ?? ""} ${concept.unit ?? ""}`.trim() || "Concepto"} value={`${concept.description} · ${money(concept.amount_minor, invoice.currency)}`} />)}</View> : null}
     <View style={{ padding: 16, borderRadius: 18, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, gap: 2 }}><Heading title="Estado de la factura" /><Info label="Estado CFDI" value={invoice.cfdi_status} /><Info label="Estado administrativo" value={invoice.administrative_status} /></View>
     <View style={{ padding: 16, borderRadius: 18, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, gap: 10 }}><Heading title="Responsable" /><Text style={{ color: colors.text, fontSize: 14 }}>{invoice.responsible_name ?? "Por clasificar"}</Text><Pressable accessibilityRole="button" disabled={assignmentBusy} onPress={() => void openResponsiblePicker()} style={{ minHeight: 42, alignItems: "center", justifyContent: "center", borderRadius: 12, borderWidth: 1, borderColor: colors.accent, opacity: assignmentBusy ? 0.6 : 1 }}><Text style={{ color: colors.accent }}>{assignmentBusy ? "Abriendo catálogo…" : "Asignar o corregir responsable"}</Text></Pressable>{assignmentError ? <Text accessibilityRole="alert" style={{ color: colors.pending, fontSize: 12 }}>{assignmentError}</Text> : null}</View>

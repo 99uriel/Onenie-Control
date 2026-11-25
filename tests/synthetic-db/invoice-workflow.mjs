@@ -22,6 +22,8 @@ Module._load = function (name, ...args) {
 const { migrateDatabase } = require("../../src/features/database/migrations.ts");
 const { compareOrderTotal, returnInvoice, savePurchaseOrder, getPurchaseOrder } =
   require("../../src/features/database/invoiceWorkflowRepository.ts");
+const { getInvoicePayments, markInvoiceSentToPayment, recordInvoicePayment, reverseInvoicePayment } =
+  require("../../src/features/database/invoicePaymentRepository.ts");
 const { extractOrderAmounts, parseMxnAmount } = require("../../src/features/purchase-orders/orderAmounts.ts");
 const db = new DatabaseSync(":memory:");
 const transaction = async (operation) => {
@@ -33,6 +35,7 @@ const adapter = {
   execAsync: async (sql) => db.exec(sql),
   runAsync: async (sql, ...args) => db.prepare(sql).run(...args),
   getFirstAsync: async (sql, ...args) => db.prepare(sql).get(...args) ?? null,
+  getAllAsync: async (sql, ...args) => db.prepare(sql).all(...args),
   withTransactionAsync: transaction,
   withExclusiveTransactionAsync: transaction,
 };
@@ -103,6 +106,52 @@ assert.equal((await getPurchaseOrder(adapter, "limit")).confirmed, 0);
 assert.equal(db.prepare("SELECT purchase_order_status FROM invoice_tracking WHERE invoice_id = 'over'").get().purchase_order_status, "FOUND");
 assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sync_queue").get().n, 5);
 assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
+seed.run("payment", "payment", "USD", 10000);
+seed.run("cancelled-payment", "cancelled-payment", "MXN", 10000);
+db.exec("UPDATE invoices SET cfdi_status = 'CANCELLED' WHERE id = 'cancelled-payment'");
+const paymentInput = { date: "2024-02-29", amountMinor: 3000, method: "Transferencia", reference: "FICT-123" };
+await assert.rejects(recordInvoicePayment(adapter, "payment", { ...paymentInput, date: "2026-02-29" }), /fecha/);
+await assert.rejects(recordInvoicePayment(adapter, "payment", { ...paymentInput, amountMinor: 0 }), /cero/);
+await assert.rejects(recordInvoicePayment(adapter, "cancelled-payment", paymentInput), /disponible/);
+await assert.rejects(markInvoiceSentToPayment(adapter, "cancelled-payment"), /saldo/);
+db.exec(`INSERT INTO invoice_tracking (invoice_id, has_accounting_entry, accounting_entry_number, updated_at_utc)
+  VALUES ('payment', 1, 'POL-FICT', '2024-02-29')`);
+await markInvoiceSentToPayment(adapter, "payment");
+await markInvoiceSentToPayment(adapter, "payment");
+assert.equal(db.prepare("SELECT accounting_entry_number FROM invoice_tracking WHERE invoice_id = 'payment'").get().accounting_entry_number, "POL-FICT");
+assert.equal(db.prepare("SELECT COUNT(*) AS n FROM invoice_events WHERE event_type = 'INVOICE_SENT_TO_PAYMENT'").get().n, 1);
+assert.equal((await getInvoicePayments(adapter, "payment")).overview.paid_minor, 0);
+
+await recordInvoicePayment(adapter, "payment", paymentInput);
+const partial = await getInvoicePayments(adapter, "payment");
+assert.equal(partial.overview.paid_minor, 3000);
+assert.equal(partial.overview.sent_to_payment, 1);
+assert.equal(partial.history[0].currency, "USD");
+assert.equal(partial.history[0].bank_reference, "FICT-123");
+await assert.rejects(recordInvoicePayment(adapter, "payment", { ...paymentInput, amountMinor: 7001 }), /supera/);
+
+db.exec(`CREATE TRIGGER fail_payment_queue BEFORE INSERT ON sync_queue WHEN NEW.entity_type = 'payment_allocation'
+  BEGIN SELECT RAISE(ABORT, 'Fallo de escritura ficticio'); END`);
+await assert.rejects(recordInvoicePayment(adapter, "payment", { ...paymentInput, amountMinor: 7000 }), /Fallo de escritura/);
+assert.equal(db.prepare("SELECT COUNT(*) AS n FROM payments").get().n, 1);
+assert.equal((await getInvoicePayments(adapter, "payment")).overview.paid_minor, 3000);
+assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sync_queue WHERE entity_type = 'payment'").get().n, 1);
+db.exec("DROP TRIGGER fail_payment_queue");
+await recordInvoicePayment(adapter, "payment", { ...paymentInput, amountMinor: 7000 });
+assert.equal((await getInvoicePayments(adapter, "payment")).overview.paid_minor, 10000);
+await assert.rejects(recordInvoicePayment(adapter, "payment", { ...paymentInput, amountMinor: 1 }), /supera/);
+await assert.rejects(reverseInvoicePayment(adapter, "payment", partial.history[0].id, " "), /motivo/);
+await assert.rejects(reverseInvoicePayment(adapter, "cancelled-payment", partial.history[0].id, "Factura incorrecta"), /disponible/);
+await reverseInvoicePayment(adapter, "payment", partial.history[0].id, "Captura duplicada ficticia");
+await assert.rejects(reverseInvoicePayment(adapter, "payment", partial.history[0].id, "Segundo intento"), /disponible/);
+const reopened = await getInvoicePayments(adapter, "payment");
+assert.equal(reopened.overview.paid_minor, 7000);
+assert.equal(reopened.history.find((item) => item.id === partial.history[0].id).can_reverse, 0);
+assert.equal(reopened.history.find((item) => item.payment_kind === "REVERSAL").observations, "Captura duplicada ficticia");
+assert.equal(db.prepare("SELECT COUNT(*) AS n FROM invoice_events WHERE event_type = 'PAYMENT_REVERSED' AND payment_id IS NOT NULL").get().n, 1);
+assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+console.log("PASS pagos: envío local, abono, liquidación, sobrepago, corrección con motivo, canceladas, rollback e historial.");
+
 db.close();
 
 console.log("PASS: devolución con motivo, lectura de importes, límites ±$1.00/±$1.01, confirmación, moneda y reversión transaccional.");

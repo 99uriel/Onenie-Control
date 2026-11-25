@@ -11,6 +11,7 @@
     ],
     "android": {
       "package": "com.onenie.control",
+      "versionCode": 2,
       "adaptiveIcon": {
         "backgroundColor": "#0E111E",
         "foregroundImage": "./assets/icon/onenie_icon_cuadrado_1024.png"

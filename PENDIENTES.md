@@ -6,7 +6,7 @@
 2. **Conciliación de inventario.** Definir cómo comparar lo esperado con lo capturado por departamento y qué cuenta como faltante, sobrante o discrepancia. La captura y el Excel por jornada ya están validados.
 3. **Dependencias de Expo SDK 57.** La auditoría de producción mantiene tres avisos transitivos. Reanudar cuando SDK 57 admita `decode-uri-component` 0.5.1 y `minimatch` 11.0.1 o correcciones posteriores.
 4. **OneDrive y Entra ID.** Integración pausada. Al retomarla, validar el inicio de sesión propio de Onenie y las operaciones de Graph con datos sintéticos, incluido el respaldo verificable.
-5. **Pagos.** Completar la gestión de pagos desde la interfaz.
+5. **Pagos.** Implementados en la ficha y verificados en PC con SQLite ficticio. Para cerrar, compilar una nueva APK y probar en el Motorola un abono, una liquidación, una reversión con motivo, los filtros de Facturas y la persistencia al volver a abrir la app.
 
 ## Validados en la APK sintética
 
