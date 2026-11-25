@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useState } from "react";
 import { Animated, Easing, StyleSheet, Text, View } from "react-native";
 import Svg, { Path } from "react-native-svg";
 import { colors } from "../../theme/tokens";
@@ -9,14 +9,14 @@ const w = "M 60.7 176.3 L 93.3 176.3 L 134.5 108.1 L 175.2 175.7 L 236.9 70.6 L 
 const W_LENGTH = 782.25;
 
 export function OnenieSplash({ onFinish }: { onFinish: () => void }) {
-  const oneX = useRef(new Animated.Value(-26)).current;
-  const oneOpacityAnim = useRef(new Animated.Value(0)).current;
-  const wDraw = useRef(new Animated.Value(W_LENGTH)).current;
-  const wY = useRef(new Animated.Value(10)).current;
-  const titleY = useRef(new Animated.Value(12)).current;
-  const titleOpacity = useRef(new Animated.Value(0)).current;
-  const taglineY = useRef(new Animated.Value(8)).current;
-  const taglineOpacity = useRef(new Animated.Value(0)).current;
+  const [oneX] = useState(() => new Animated.Value(-26));
+  const [oneOpacityAnim] = useState(() => new Animated.Value(0));
+  const [wDraw] = useState(() => new Animated.Value(W_LENGTH));
+  const [wY] = useState(() => new Animated.Value(10));
+  const [titleY] = useState(() => new Animated.Value(12));
+  const [titleOpacity] = useState(() => new Animated.Value(0));
+  const [taglineY] = useState(() => new Animated.Value(8));
+  const [taglineOpacity] = useState(() => new Animated.Value(0));
 
   useEffect(() => {
     const delayed = (delay:number, animation:Animated.CompositeAnimation) => Animated.sequence([Animated.delay(delay),animation]);

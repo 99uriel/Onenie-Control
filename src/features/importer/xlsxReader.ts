@@ -102,8 +102,8 @@ export function readFirstWorksheet(bytes: Uint8Array): XlsxSheet {
   const relationships = parsePart(files, "xl/_rels/workbook.xml.rels");
   const workbookRoot = asRecord(workbook.workbook);
   const sheets = asArray(asRecord(workbookRoot?.sheets)?.sheet).map(asRecord).filter((item): item is Record<string, unknown> => item !== null);
-  const selectedSheet = sheets.find((sheet) => sheet["@_state"] !== "hidden") ?? sheets[0];
-  if (!selectedSheet) throw new Error("El libro Excel no contiene hojas.");
+  const selectedSheet = sheets.find((sheet) => !["hidden", "veryHidden"].includes(String(sheet["@_state"])));
+  if (!selectedSheet) throw new Error("El libro Excel no contiene hojas visibles.");
   const relationshipId = String(selectedSheet["@_id"] ?? selectedSheet["@_r:id"] ?? "");
   const sheetName = String(selectedSheet["@_name"] ?? "Hoja 1");
   const relationRoot = asRecord(relationships.Relationships);
@@ -122,7 +122,9 @@ export function readFirstWorksheet(bytes: Uint8Array): XlsxSheet {
 
   const sheetRoot = asRecord(worksheet.worksheet);
   const data = asRecord(sheetRoot?.sheetData);
-  const rows = asArray(data?.row).slice(0, MAX_ROWS).map((rawRow, index) => {
+  const worksheetRows = asArray(data?.row);
+  if (worksheetRows.length > MAX_ROWS) throw new Error("La hoja supera el límite local de 30 000 filas. Divide el reporte antes de importarlo.");
+  const rows = worksheetRows.map((rawRow, index) => {
     const row = asRecord(rawRow);
     const rowNumber = Number(row?.["@_r"] ?? index + 1);
     const cells: Record<number, string> = {};

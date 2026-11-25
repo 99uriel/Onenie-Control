@@ -87,10 +87,12 @@ async function insertInvoiceAndRelations(
   );
   const supplier = await db.getFirstAsync<{ id: string }>("SELECT id FROM suppliers WHERE rfc_normalized = ?", rfcNormalized);
   if (!supplier) throw new Error("No se pudo crear o recuperar el proveedor del CFDI.");
-  const classification = await db.getFirstAsync<{ responsible_code: string }>(
-    "SELECT responsible_code FROM classification_rules WHERE issuer_rfc_normalized = ? AND is_active = 1",
+  const classification = await db.getFirstAsync<{ responsible_id: string }>(
+    "SELECT responsible_id FROM classification_rules WHERE issuer_rfc_normalized = ? AND is_active = 1",
     rfcNormalized,
   );
+  const cashResponsible = await db.getFirstAsync<{ id: string }>("SELECT id FROM responsibles WHERE is_cash_handling = 1 AND is_active = 1");
+  if (item.parsed.paymentForm === "01" && !cashResponsible) throw new Error("Falta configurar el responsable Caja chica.");
 
   const documentId = uuid();
   const documentSyncId = uuid();
@@ -116,7 +118,7 @@ async function insertInvoiceAndRelations(
     total_minor: item.parsed.totalMinor,
     cfdi_status: "UNKNOWN",
     administrative_status: "RECEIVED",
-    responsible_code: item.parsed.paymentForm === "01" ? "caja_chica" : classification?.responsible_code ?? "por_clasificar",
+    responsible_id: item.parsed.paymentForm === "01" ? cashResponsible?.id ?? null : classification?.responsible_id ?? null,
     responsible_source: item.parsed.paymentForm === "01" || classification ? "RULE" : "DEFAULT",
     created_at_utc: now,
     updated_at_utc: now,
@@ -126,13 +128,13 @@ async function insertInvoiceAndRelations(
       id, sync_id, uuid, supplier_id, source_batch_id, issuer_rfc, issuer_name, issuer_name_normalized,
       series, folio, invoice_number, invoice_date, certification_date, issue_period, management_period,
       currency, subtotal_minor, tax_minor, total_minor, cfdi_status, administrative_status,
-      responsible_code, responsible_source, created_at_utc, updated_at_utc
+      responsible_id, responsible_source, created_at_utc, updated_at_utc
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     invoice.id, invoice.sync_id, invoice.uuid, invoice.supplier_id, invoice.source_batch_id, invoice.issuer_rfc,
     invoice.issuer_name, invoice.issuer_name_normalized, invoice.series, invoice.folio, invoice.invoice_number,
     invoice.invoice_date, invoice.certification_date, invoice.issue_period, invoice.management_period,
     invoice.currency, invoice.subtotal_minor, invoice.tax_minor, invoice.total_minor, invoice.cfdi_status,
-    invoice.administrative_status, invoice.responsible_code, invoice.responsible_source, invoice.created_at_utc,
+    invoice.administrative_status, invoice.responsible_id, invoice.responsible_source, invoice.created_at_utc,
     invoice.updated_at_utc,
   );
   await db.runAsync("INSERT INTO invoice_tracking (invoice_id, updated_at_utc) VALUES (?, ?)", invoiceId, now);
@@ -194,8 +196,8 @@ async function insertInvoiceAndRelations(
 async function attachXmlToExcelInvoice(db: SQLiteDatabase, batchId: string, item: PreparedItem, now: string) {
   if (!item.existingInvoiceId) throw new Error("Falta el identificador de la factura para vincular el XML.");
   const existing = await db.getFirstAsync<{
-    id: string; cfdi_status: string; cancellation_date: string | null; responsible_code: string; responsible_source: string;
-  }>("SELECT id, cfdi_status, cancellation_date, responsible_code, responsible_source FROM invoices WHERE id = ?", item.existingInvoiceId);
+    id: string; cfdi_status: string; cancellation_date: string | null; responsible_id: string | null; responsible_source: string;
+  }>("SELECT id, cfdi_status, cancellation_date, responsible_id, responsible_source FROM invoices WHERE id = ?", item.existingInvoiceId);
   if (!existing) throw new Error("La factura de Excel ya no existe en SQLite.");
   const rfcNormalized = item.parsed.issuerRfc.toUpperCase();
   const existingSupplier = await db.getFirstAsync<{ id: string }>("SELECT id FROM suppliers WHERE rfc_normalized = ?", rfcNormalized);
@@ -207,12 +209,14 @@ async function attachXmlToExcelInvoice(db: SQLiteDatabase, batchId: string, item
       supplierId, uuid(), item.parsed.issuerRfc, rfcNormalized, item.parsed.issuerName, normalizedName(item.parsed.issuerName), now, now,
     );
   }
-  const classification = await db.getFirstAsync<{ responsible_code: string }>(
-    "SELECT responsible_code FROM classification_rules WHERE issuer_rfc_normalized = ? AND is_active = 1", rfcNormalized,
+  const classification = await db.getFirstAsync<{ responsible_id: string }>(
+    "SELECT responsible_id FROM classification_rules WHERE issuer_rfc_normalized = ? AND is_active = 1", rfcNormalized,
   );
-  const responsibleCode = item.parsed.paymentForm === "01"
-    ? "caja_chica"
-    : existing.responsible_source === "MANUAL" ? existing.responsible_code : classification?.responsible_code ?? "por_clasificar";
+  const cashResponsible = await db.getFirstAsync<{ id: string }>("SELECT id FROM responsibles WHERE is_cash_handling = 1 AND is_active = 1");
+  if (item.parsed.paymentForm === "01" && !cashResponsible) throw new Error("Falta configurar el responsable Caja chica.");
+  const responsibleId = item.parsed.paymentForm === "01"
+    ? cashResponsible?.id ?? null
+    : existing.responsible_source === "MANUAL" ? existing.responsible_id : classification?.responsible_id ?? existing.responsible_id;
   const responsibleSource = item.parsed.paymentForm === "01" || (existing.responsible_source !== "MANUAL" && classification) ? "RULE" : existing.responsible_source;
 
   const documentId = uuid();
@@ -225,13 +229,13 @@ async function attachXmlToExcelInvoice(db: SQLiteDatabase, batchId: string, item
   await db.runAsync(
     `UPDATE invoices SET supplier_id = ?, source_batch_id = ?, issuer_rfc = ?, issuer_name = ?, issuer_name_normalized = ?,
        series = ?, folio = ?, invoice_number = ?, invoice_date = ?, certification_date = ?, issue_period = ?, management_period = ?,
-       currency = ?, subtotal_minor = ?, tax_minor = ?, total_minor = ?, cfdi_status = ?, responsible_code = ?, responsible_source = ?,
+       currency = ?, subtotal_minor = ?, tax_minor = ?, total_minor = ?, cfdi_status = ?, responsible_id = ?, responsible_source = ?,
        updated_at_utc = ? WHERE id = ?`,
     supplierId, batchId, item.parsed.issuerRfc, item.parsed.issuerName, normalizedName(item.parsed.issuerName), item.parsed.series,
     item.parsed.folio, [item.parsed.series, item.parsed.folio].filter(Boolean).join("-") || null,
     item.parsed.invoiceDate, item.parsed.certificationDate, item.parsed.issuePeriod, item.parsed.issuePeriod, item.parsed.currency,
     item.parsed.subtotalMinor, item.parsed.taxMinor, item.parsed.totalMinor,
-    existing.cfdi_status === "CANCELLED" ? "CANCELLED" : "UNKNOWN", responsibleCode, responsibleSource, now, existing.id,
+    existing.cfdi_status === "CANCELLED" ? "CANCELLED" : "UNKNOWN", responsibleId, responsibleSource, now, existing.id,
   );
   await db.runAsync("INSERT INTO invoice_files (invoice_id, document_id, file_kind, is_canonical) VALUES (?, ?, 'XML', 1)", existing.id, documentId);
   const existingConcepts = await db.getFirstAsync<{ count: number }>("SELECT COUNT(*) AS count FROM invoice_concepts WHERE invoice_id = ?", existing.id);

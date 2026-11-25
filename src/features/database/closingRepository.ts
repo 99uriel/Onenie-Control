@@ -136,6 +136,27 @@ export async function isPeriodClosed(db: SQLiteDatabase, periodKey: string): Pro
   return row?.status === "CLOSED";
 }
 
+export type ClosingPeriodState = {
+  status: "OPEN" | "CLOSED";
+  closed_at_utc: string | null;
+  latest_reopened_at_utc: string | null;
+};
+
+export async function getClosingPeriodState(db: SQLiteDatabase, periodKey: string): Promise<ClosingPeriodState> {
+  const row = await db.getFirstAsync<ClosingPeriodState>(
+    `SELECT COALESCE(pc.status, 'OPEN') AS status,
+            pc.closed_at_utc,
+            (SELECT occurred_at_utc FROM invoice_events
+             WHERE entity_type = 'period' AND entity_id = ? AND event_type = 'PERIOD_REOPENED'
+             ORDER BY occurred_at_utc DESC LIMIT 1) AS latest_reopened_at_utc
+     FROM (SELECT 1) AS seed
+     LEFT JOIN period_closures pc ON pc.period_key = ?`,
+    periodKey,
+    periodKey,
+  );
+  return row ?? { status: "OPEN", closed_at_utc: null, latest_reopened_at_utc: null };
+}
+
 export async function setClosingCheckCompleted(
   db: SQLiteDatabase,
   check: ClosingCheck,
@@ -215,15 +236,17 @@ export async function closeMonthlyPeriod(db: SQLiteDatabase, periodKey: string):
               COALESCE(SUM(CASE WHEN cc.is_completed = 0 THEN 1 ELSE 0 END), 0) AS pending
        FROM closing_checks cc
        JOIN check_definitions cd ON cd.id = cc.definition_id
-       WHERE cc.period_key = ? AND cd.is_active = 1 AND cd.is_required = 1`,
+       WHERE cc.period_key = ? AND cd.is_active = 1`,
       periodKey,
     );
     if (!counts || counts.total === 0 || counts.pending > 0) {
-      throw new Error("Completa todos los checks obligatorios antes de cerrar el mes.");
+      throw new Error("Completa todos los checks activos antes de cerrar el mes.");
     }
     const snapshot = await getClosingChecklist(db, periodKey);
     await db.runAsync(
-      "INSERT INTO period_closures (period_key, status, closed_at_utc, snapshot_json) VALUES (?, 'CLOSED', ?, ?)",
+      `INSERT INTO period_closures (period_key, status, closed_at_utc, snapshot_json)
+       VALUES (?, 'CLOSED', ?, ?)
+       ON CONFLICT(period_key) DO UPDATE SET status = 'CLOSED', closed_at_utc = excluded.closed_at_utc, snapshot_json = excluded.snapshot_json`,
       periodKey,
       now,
       JSON.stringify(snapshot),
@@ -239,6 +262,27 @@ export async function closeMonthlyPeriod(db: SQLiteDatabase, periodKey: string):
       periodKey,
       eventType: "PERIOD_CLOSED",
       payload: { periodKey, closedAtUtc: now, checks: snapshot },
+      occurredAtUtc: now,
+    });
+  });
+}
+
+export async function reopenMonthlyPeriod(db: SQLiteDatabase, periodKey: string): Promise<void> {
+  const now = new Date().toISOString();
+  await withWriteTransaction(db, async () => {
+    const closure = await db.getFirstAsync<{ status: string }>(
+      "SELECT status FROM period_closures WHERE period_key = ?",
+      periodKey,
+    );
+    if (closure?.status !== "CLOSED") throw new Error("Este mes no está cerrado.");
+    await db.runAsync("UPDATE period_closures SET status = 'OPEN' WHERE period_key = ?", periodKey);
+    await db.runAsync("UPDATE periods SET status = 'OPEN', closed_at_utc = NULL WHERE period_key = ?", periodKey);
+    await appendEventAndQueue(db, {
+      entityType: "period",
+      entityId: periodKey,
+      periodKey,
+      eventType: "PERIOD_REOPENED",
+      payload: { periodKey, reopenedAtUtc: now },
       occurredAtUtc: now,
     });
   });

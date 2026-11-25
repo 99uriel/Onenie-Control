@@ -7,7 +7,8 @@ import { Screen } from "../../components/Screen";
 import { Heading } from "../../components/Heading";
 import { colors } from "../../theme/tokens";
 import { importCfdiXmlFiles, type XmlImportSummary } from "../../features/importer/invoiceImportRepository";
-import { importExcelControl, type ExcelImportSummary } from "../../features/importer/excelImportRepository";
+import { ExcelInputError, importExcelControl, type ExcelImportSummary } from "../../features/importer/excelImportRepository";
+import { importResponsibleRulesCsv, type ResponsibleRulesImportSummary } from "../../features/importer/responsibleRulesRepository";
 
 const card = { padding: 16, borderRadius: 18, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, gap: 12 } as const;
 type LocalReviewItem = { id: string; title: string; subtitle: string };
@@ -34,6 +35,7 @@ export default function Importar() {
   const [busy, setBusy] = useState(false);
   const [excelSummary, setExcelSummary] = useState<ExcelImportSummary | null>(null);
   const [importSummary, setImportSummary] = useState<XmlImportSummary | null>(null);
+  const [rulesSummary, setRulesSummary] = useState<ResponsibleRulesImportSummary | null>(null);
   const [importError, setImportError] = useState("");
   const [review, setReview] = useState<ReviewState | null>(null);
   const [reviewBusy, setReviewBusy] = useState(false);
@@ -51,7 +53,7 @@ export default function Importar() {
           "SELECT id, summary_json FROM import_batches WHERE source_type = 'EXCEL' ORDER BY started_at_utc DESC LIMIT 1",
         );
         const count = await db.getFirstAsync<{ count: number }>(
-          "SELECT COUNT(*) AS count FROM invoices WHERE responsible_code = 'por_clasificar'",
+          "SELECT COUNT(*) AS count FROM invoices WHERE responsible_id IS NULL",
         );
         if (active) {
           setUnclassifiedCount(count?.count ?? 0);
@@ -77,17 +79,18 @@ export default function Importar() {
     setImportError("");
     try {
       const result = await DocumentPicker.getDocumentAsync({
-        type: ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+        type: ["application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/octet-stream"],
         copyToCacheDirectory: true,
       });
       if (result.canceled || !result.assets[0]) return;
       setExcelSummary(null);
       const summary = await importExcelControl(db, result.assets[0]);
       setExcelSummary(summary);
-      const count = await db.getFirstAsync<{ count: number }>("SELECT COUNT(*) AS count FROM invoices WHERE responsible_code = 'por_clasificar'");
+      const count = await db.getFirstAsync<{ count: number }>("SELECT COUNT(*) AS count FROM invoices WHERE responsible_id IS NULL").catch(() => null);
+      if (!count) return;
       setUnclassifiedCount(count?.count ?? 0);
-    } catch {
-      setImportError("No se pudo importar el archivo Excel. Revisa que sea .xlsx y que conserve los encabezados y columnas indicados.");
+    } catch (error) {
+      setImportError(error instanceof ExcelInputError ? error.message : "No se completó la importación del Excel. Vuelve a seleccionar el libro desde el teléfono.");
     } finally {
       setBusy(false);
     }
@@ -106,10 +109,31 @@ export default function Importar() {
       if (result.canceled || result.assets.length === 0) return;
       const summary = await importCfdiXmlFiles(db, result.assets);
       setImportSummary(summary);
-      const count = await db.getFirstAsync<{ count: number }>("SELECT COUNT(*) AS count FROM invoices WHERE responsible_code = 'por_clasificar'");
+      const count = await db.getFirstAsync<{ count: number }>("SELECT COUNT(*) AS count FROM invoices WHERE responsible_id IS NULL");
       setUnclassifiedCount(count?.count ?? 0);
     } catch {
       setImportError("No se pudo completar la importación local. No se registraron cambios parciales; vuelve a intentarlo.");
+    } finally {
+      setBusy(false);
+    }
+  }, [db]);
+
+  const chooseResponsibilityRules = useCallback(async () => {
+    setBusy(true);
+    setImportError("");
+    setRulesSummary(null);
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: ["text/csv", "text/comma-separated-values", "application/csv"],
+        copyToCacheDirectory: true,
+      });
+      if (result.canceled || !result.assets[0]) return;
+      const summary = await importResponsibleRulesCsv(db, result.assets[0]);
+      setRulesSummary(summary);
+      const count = await db.getFirstAsync<{ count: number }>("SELECT COUNT(*) AS count FROM invoices WHERE responsible_id IS NULL");
+      setUnclassifiedCount(count?.count ?? 0);
+    } catch (error) {
+      setImportError(error instanceof Error ? error.message : "No se pudieron cargar las reglas locales del CSV.");
     } finally {
       setBusy(false);
     }
@@ -141,7 +165,7 @@ export default function Importar() {
     setReviewError("");
     try {
       const rows = await db.getAllAsync<{ id: string; issuer_name: string; total_minor: number; currency: string; management_period: string }>(
-        `SELECT id, issuer_name, total_minor, currency, management_period FROM invoices WHERE responsible_code = 'por_clasificar' ORDER BY invoice_date DESC`,
+        `SELECT id, issuer_name, total_minor, currency, management_period FROM invoices WHERE responsible_id IS NULL ORDER BY invoice_date DESC`,
       );
       setReview({
         title: "Por clasificar",
@@ -157,12 +181,24 @@ export default function Importar() {
 
   return <Screen>
     <Heading title="Importar" />
-    <ImportCard title="Excel del día" description="Importa las columnas UUID, emisor, fecha, total, tipo CFDI y estatus desde la primera hoja." button="Seleccionar e importar Excel" primary onPress={() => void chooseExcel()} busy={busy} />
+    <ImportCard title="Excel mensual del SAT" description="Selecciona la descarga acumulada del mes (.xls o .xlsx). Las facturas se comparan por UUID y conservan su seguimiento." button="Seleccionar e importar Excel" primary onPress={() => void chooseExcel()} busy={busy} />
     <ImportCard title="Archivos XML" description="Importa CFDI 4.0 de ingreso. La copia se guarda en el espacio privado de Onenie en este dispositivo." button="Seleccionar e importar XML" onPress={() => void chooseAndImportXml()} busy={busy} />
+    <ImportCard title="Responsables por RFC" description="Agrega o actualiza reglas desde CSV UTF-8 con RFC_EMISOR, RESPONSABLE y TIPO_RESPONSABLE (PERSONA o AREA). Las reglas no incluidas se conservan. Se usa una copia temporal y Onenie no conserva el archivo." button="Seleccionar reglas CSV" onPress={() => void chooseResponsibilityRules()} busy={busy} />
     {importError ? <Text accessibilityRole="alert" style={{ color: colors.pending, fontSize: 13, lineHeight: 19 }}>{importError}</Text> : null}
-    {excelSummary ? <View style={card}><Label>RESULTADO DEL EXCEL</Label><Text style={{ color: colors.secondary, fontSize: 13 }}>Hoja: {excelSummary.sheetName}</Text><Stat label="Facturas nuevas" value={String(excelSummary.imported)} /><Stat label="UUID relacionados con facturas locales" value={String(excelSummary.matched)} /><Stat label="Filas duplicadas omitidas" value={String(excelSummary.duplicates)} /><Stat label="Complementos y egresos omitidos" value={String(excelSummary.skippedNonIncome)} /><Stat label="Filas por revisar" value={String(excelSummary.errors)} /><Text style={{ color: colors.muted, fontSize: 12 }}>El Excel se lee localmente; no se conserva una copia ni se envía a OneDrive.</Text></View> : null}
+    {excelSummary ? <View style={card}>
+      <Label>{excelSummary.alreadyImported ? "RESULTADO DE LA IMPORTACIÓN ANTERIOR" : "RESULTADO DEL EXCEL"}</Label>
+      {excelSummary.alreadyImported ? <Text accessibilityRole="alert" style={{ color: colors.accent }}>Este archivo ya se había importado. En este intento hubo cero altas y cero cambios.</Text> : null}
+      <Text style={{ color: colors.secondary, fontSize: 13 }}>Hoja: {excelSummary.sheetName}</Text>
+      <Stat label="Facturas nuevas" value={String(excelSummary.imported)} />
+      <Stat label="UUID que ya estaban registrados" value={String(excelSummary.matched)} />
+      {excelSummary.updatedCancellations !== undefined ? <Stat label="Cancelaciones actualizadas" value={String(excelSummary.updatedCancellations)} /> : null}
+      <Stat label="Filas duplicadas en el libro" value={String(excelSummary.duplicates)} />
+      <Stat label="CFDI de otros tipos omitidos" value={String(excelSummary.skippedNonIncome)} />
+      <Stat label="Filas por revisar" value={String(excelSummary.errors)} />
+    </View> : null}
+    {rulesSummary ? <View style={card}><Label>RESULTADO DE REGLAS LOCALES</Label><Stat label="RFC leídos" value={String(rulesSummary.rulesRead)} /><Stat label="Reglas nuevas o actualizadas" value={String(rulesSummary.rulesChanged)} /><Stat label="Responsables agregados al catálogo" value={String(rulesSummary.responsiblesAdded)} /><Stat label="Facturas reasignadas" value={String(rulesSummary.invoicesReassigned)} /><Text style={{ color: colors.muted, fontSize: 12 }}>El contenido del CSV solo se procesa en el teléfono; no se copia al proyecto ni se sube a GitHub.</Text></View> : null}
     {importSummary ? <View style={card}><Label>RESULTADO DE LA IMPORTACIÓN XML</Label><Stat label="Archivos seleccionados" value={String(importSummary.selected)} /><Stat label="Facturas guardadas localmente" value={String(importSummary.imported)} /><Stat label="Duplicados omitidos" value={String(importSummary.duplicates)} /><Stat label="Archivos por revisar" value={String(importSummary.rejected)} /><Text style={{ color: colors.muted, fontSize: 12 }}>Los XML originales no se modifican. La copia de la app queda en almacenamiento privado local; no se envía a OneDrive.</Text></View> : null}
-    <View style={card}><Label>ÚLTIMA IMPORTACIÓN XML</Label>{importSummary ? <Text style={{ color: colors.muted, fontSize: 13 }}>{importSummary.imported} nuevas · {importSummary.duplicates} duplicadas · {importSummary.rejected} por revisar</Text> : <Text style={{ color: colors.muted, fontSize: 13 }}>Selecciona XML para iniciar una importación local.</Text>}<Pressable accessibilityRole="button" onPress={() => void reviewPending()} style={{ height: 44, justifyContent: "center", alignItems: "center", borderRadius: 14, borderWidth: 1, borderColor: colors.border }}><Text style={{ color: colors.accent }}>Revisar pendientes</Text></Pressable></View>
+    <Pressable accessibilityRole="button" onPress={() => void reviewPending()} style={{ height: 44, justifyContent: "center", alignItems: "center", borderRadius: 14, borderWidth: 1, borderColor: colors.border }}><Text style={{ color: colors.accent }}>Revisar pendientes de importación</Text></Pressable>
     <View style={card}><Label>CLASIFICACIÓN POR RESPONSABLE</Label><Stat label="Nuevas en última importación" value={String(importSummary?.imported ?? 0)} /><Stat label="Por clasificar" value={String(unclassifiedCount)} /><Label>FUERA DE REGISTRO</Label><Stat label="Complementos de pago · egresos · canceladas" value="No se importan en este flujo" /><Pressable accessibilityRole="button" onPress={() => void reviewUnclassified()} style={{ height: 44, justifyContent: "center", alignItems: "center", borderRadius: 14, borderWidth: 1, borderColor: colors.border }}><Text style={{ color: colors.accent }}>Revisar por clasificar</Text></Pressable></View>
 
     <Modal visible={review !== null} animationType="slide" transparent onRequestClose={() => setReview(null)}>

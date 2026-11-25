@@ -13,6 +13,7 @@
     "@expo-google-fonts/montserrat": "^0.4.2",
     "expo": "~57.0.33",
     "expo-auth-session": "~57.0.17",
+    "expo-camera": "~57.0.6",
     "expo-constants": "~57.0.24",
     "expo-crypto": "~57.0.4",
     "expo-dev-client": "~57.0.21",
@@ -37,7 +38,8 @@
     "react-native-screens": "~4.26.0",
     "react-native-svg": "15.15.4",
     "react-native-web": "0.21.2",
-    "react-native-worklets": "0.10.1"
+    "react-native-worklets": "0.10.1",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
     "@types/react": "~19.2.0",

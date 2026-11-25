@@ -3,9 +3,12 @@ import { File } from "expo-file-system";
 import type { DocumentPickerAsset } from "expo-document-picker";
 import type { SQLiteDatabase } from "expo-sqlite";
 import { parseExcelControl, type ExcelControlRow } from "./excelControlParser";
-import { readFirstWorksheet } from "./xlsxReader";
+import { readControlWorkbook } from "./excelWorkbook";
 
 const MAX_EXCEL_FILE_BYTES = 15 * 1024 * 1024;
+// Los lotes previos omitían el tipo escrito como «Ingreso». Se vuelven a conciliar una vez.
+const EXCEL_READER_VERSION = 2;
+export class ExcelInputError extends Error {}
 export type ExcelImportSummary = {
   batchId: string;
   sheetName: string;
@@ -15,8 +18,11 @@ export type ExcelImportSummary = {
   duplicates: number;
   skippedNonIncome: number;
   errors: number;
+  updatedCancellations?: number;
+  alreadyImported?: boolean;
 };
 type ExcelIssue = { rowNumber: number; code: string; details: string; uuid?: string; candidateInvoiceId?: string };
+let excelWriteTail: Promise<void> = Promise.resolve();
 
 function uuid() { return Crypto.randomUUID(); }
 function normalize(value: string) { return value.trim().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").toUpperCase(); }
@@ -83,8 +89,8 @@ async function insertExcelInvoice(db: SQLiteDatabase, batchId: string, row: Exce
   );
   const supplier = await db.getFirstAsync<{ id: string }>("SELECT id FROM suppliers WHERE rfc_normalized = ?", rfcNormalized);
   if (!supplier) throw new Error("No se pudo guardar el proveedor de una fila Excel.");
-  const rule = await db.getFirstAsync<{ responsible_code: string }>(
-    "SELECT responsible_code FROM classification_rules WHERE issuer_rfc_normalized = ? AND is_active = 1", rfcNormalized,
+  const rule = await db.getFirstAsync<{ responsible_id: string }>(
+    "SELECT responsible_id FROM classification_rules WHERE issuer_rfc_normalized = ? AND is_active = 1", rfcNormalized,
   );
   const period = row.invoiceDate.slice(0, 7);
   const invoice = {
@@ -104,7 +110,7 @@ async function insertExcelInvoice(db: SQLiteDatabase, batchId: string, row: Exce
     total_minor: row.totalMinor,
     cfdi_status: row.isCancelled ? "CANCELLED" : "UNKNOWN",
     administrative_status: "RECEIVED",
-    responsible_code: rule?.responsible_code ?? "por_clasificar",
+    responsible_id: rule?.responsible_id ?? null,
     responsible_source: rule ? "RULE" : "DEFAULT",
     cancellation_date: row.isCancelled ? row.cancellationDate : null,
     cancellation_detected_at_utc: row.isCancelled ? now : null,
@@ -115,13 +121,13 @@ async function insertExcelInvoice(db: SQLiteDatabase, batchId: string, row: Exce
     `INSERT INTO invoices (
       id, sync_id, uuid, supplier_id, source_batch_id, issuer_rfc, issuer_name, issuer_name_normalized,
       invoice_date, certification_date, issue_period, management_period, currency, total_minor, cfdi_status,
-      administrative_status, responsible_code, responsible_source, cancellation_date,
+      administrative_status, responsible_id, responsible_source, cancellation_date,
       cancellation_detected_at_utc, created_at_utc, updated_at_utc
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     invoice.id, invoice.sync_id, invoice.uuid, invoice.supplier_id, invoice.source_batch_id, invoice.issuer_rfc,
     invoice.issuer_name, invoice.issuer_name_normalized, invoice.invoice_date, invoice.certification_date,
     invoice.issue_period, invoice.management_period, invoice.currency, invoice.total_minor, invoice.cfdi_status,
-    invoice.administrative_status, invoice.responsible_code, invoice.responsible_source, invoice.cancellation_date,
+    invoice.administrative_status, invoice.responsible_id, invoice.responsible_source, invoice.cancellation_date,
     invoice.cancellation_detected_at_utc, invoice.created_at_utc, invoice.updated_at_utc,
   );
   await db.runAsync("INSERT INTO invoice_tracking (invoice_id, updated_at_utc) VALUES (?, ?)", id, now);
@@ -137,7 +143,10 @@ async function matchExistingInvoice(db: SQLiteDatabase, batchId: string, invoice
   if (invoice.issuer_rfc.toUpperCase() !== row.issuerRfc) differences.push("RFC emisor");
   if (invoice.invoice_date.slice(0, 10) !== row.invoiceDate.slice(0, 10)) differences.push("fecha de emisión");
   if (invoice.total_minor !== row.totalMinor) differences.push("total");
-  if (differences.length) issues.push({ rowNumber: row.rowNumber, uuid: row.uuid, candidateInvoiceId: invoice.id, code: "EXCEL_XML_DIFIERE", details: `El UUID coincide, pero difieren ${differences.join(", ")}; se conservan los datos fiscales ya registrados.` });
+  if (differences.length) {
+    issues.push({ rowNumber: row.rowNumber, uuid: row.uuid, candidateInvoiceId: invoice.id, code: "EXCEL_XML_DIFIERE", details: `El UUID coincide, pero difieren ${differences.join(", ")}. Revisa la fila antes de cambiar los datos fiscales.` });
+    return false;
+  }
 
   const newCancellationDate = row.isCancelled ? row.cancellationDate ?? invoice.cancellation_date : invoice.cancellation_date;
   const needsCancellationUpdate = row.isCancelled && (invoice.cfdi_status !== "CANCELLED" || newCancellationDate !== invoice.cancellation_date || !invoice.cancellation_detected_at_utc);
@@ -150,73 +159,85 @@ async function matchExistingInvoice(db: SQLiteDatabase, batchId: string, invoice
     await queueOperation(db, now, `invoice:${invoice.id}:cancellation:${batchId}`, "invoice", invoice.id, {
       id: invoice.id, uuid: row.uuid, cfdiStatus: "CANCELLED", cancellationDate: newCancellationDate, updatedAtUtc: now,
     });
+    await appendEvent(db, now, invoice.id, batchId, "CFDI_CANCELLATION_REPORTED_BY_EXCEL", {
+      uuid: row.uuid, rowNumber: row.rowNumber, cancellationDate: newCancellationDate,
+    });
   }
-  await appendEvent(db, now, invoice.id, batchId, needsCancellationUpdate ? "CFDI_CANCELLATION_REPORTED_BY_EXCEL" : "INVOICE_MATCHED_TO_EXCEL", {
-    uuid: row.uuid, rowNumber: row.rowNumber, cancellationDate: newCancellationDate, differences,
-  });
+  return needsCancellationUpdate;
 }
 
 export async function importExcelControl(db: SQLiteDatabase, asset: DocumentPickerAsset): Promise<ExcelImportSummary> {
-  if (!/\.xlsx$/i.test(asset.name)) throw new Error("La importación de control requiere un archivo .xlsx; los libros .xls antiguos no se admiten todavía.");
+  if (!/\.xlsx?$/i.test(asset.name)) throw new ExcelInputError("Selecciona un reporte mensual de Excel con extensión .xls o .xlsx.");
   const file = new File(asset.uri);
   const declaredSize = file.size ?? asset.size ?? 0;
-  if (declaredSize <= 0) throw new Error("El archivo Excel está vacío o no se puede leer.");
-  if (declaredSize > MAX_EXCEL_FILE_BYTES) throw new Error("El archivo Excel supera el límite local de 15 MB.");
+  if (declaredSize <= 0) throw new ExcelInputError("El archivo Excel está vacío o no se puede leer.");
+  if (declaredSize > MAX_EXCEL_FILE_BYTES) throw new ExcelInputError("El archivo Excel supera el límite local de 15 MB.");
   const bytes = await file.bytes();
-  if (bytes.byteLength !== declaredSize) throw new Error("El tamaño leído no coincide con el tamaño del archivo.");
+  if (bytes.byteLength !== declaredSize) throw new ExcelInputError("El tamaño leído no coincide con el tamaño del archivo.");
   const sourceHash = await sha256(bytes);
-  const sheet = readFirstWorksheet(bytes);
-  const parsed = parseExcelControl(sheet.rows, sheet.name);
+  let parsed: ReturnType<typeof parseExcelControl>;
+  try {
+    const sheet = readControlWorkbook(bytes);
+    parsed = parseExcelControl(sheet.rows, sheet.name);
+  } catch (error) {
+    throw new ExcelInputError(error instanceof Error ? error.message : "No se pudo leer la primera hoja visible del libro.");
+  }
+  const current = excelWriteTail.then(async () => {
+    let result: ExcelImportSummary;
+    await db.withExclusiveTransactionAsync(async (txn) => {
+      result = await reconcileExcelBatch(txn, asset, sourceHash, parsed);
+    });
+    return result!;
+  });
+  excelWriteTail = current.then(() => undefined, () => undefined);
+  return current;
+}
+
+async function reconcileExcelBatch(db: SQLiteDatabase, asset: DocumentPickerAsset, sourceHash: string, parsed: ReturnType<typeof parseExcelControl>): Promise<ExcelImportSummary> {
   const batchId = uuid();
   const now = new Date().toISOString();
   const issues: ExcelIssue[] = parsed.issues.map((issue) => ({ ...issue }));
   let imported = 0;
   let matched = 0;
+  let updatedCancellations = 0;
 
-  await db.withTransactionAsync(async () => {
-    await db.runAsync(
-      `INSERT INTO import_batches (id, sync_id, source_type, source_name, source_sha256, started_at_utc, completed_at_utc, status, summary_json)
-       VALUES (?, ?, 'EXCEL', ?, ?, ?, ?, 'IN_PROGRESS', '{}')`,
-      batchId, uuid(), asset.name.slice(0, 255), sourceHash, now, now,
+  // Claim the hash in the first write, before reading a snapshot of prior batches.
+  const claim = await db.runAsync(
+    `INSERT INTO import_batches (id, sync_id, source_type, source_name, source_sha256, started_at_utc, completed_at_utc, status, summary_json)
+     SELECT ?, ?, 'EXCEL', ?, ?, ?, NULL, 'IN_PROGRESS', '{}'
+     WHERE NOT EXISTS (SELECT 1 FROM import_batches WHERE source_type = 'EXCEL' AND source_sha256 = ?
+                       AND status IN ('COMPLETED', 'COMPLETED_WITH_ERRORS') AND json_extract(summary_json, '$.readerVersion') = ?)`,
+    batchId, uuid(), asset.name.slice(0, 255), sourceHash, now, sourceHash, EXCEL_READER_VERSION,
+  );
+  if (claim.changes === 0) {
+    const previous = await db.getFirstAsync<{ id: string; summary_json: string }>(
+      `SELECT id, summary_json FROM import_batches WHERE source_type = 'EXCEL' AND source_sha256 = ?
+       AND status IN ('COMPLETED', 'COMPLETED_WITH_ERRORS') AND json_extract(summary_json, '$.readerVersion') = ?
+       ORDER BY started_at_utc, id LIMIT 1`, sourceHash, EXCEL_READER_VERSION,
     );
+    if (!previous) throw new Error("No se encontró el resultado de la importación anterior.");
+    return { ...JSON.parse(previous.summary_json), batchId: previous.id, alreadyImported: true };
+  }
 
-    for (const row of parsed.rows) {
-      const existing = await db.getFirstAsync<{
-        id: string; uuid: string; issuer_rfc: string; invoice_date: string; total_minor: number;
-        cfdi_status: string; cancellation_date: string | null; cancellation_detected_at_utc: string | null;
-      }>(
-        `SELECT id, uuid, issuer_rfc, invoice_date, total_minor, cfdi_status, cancellation_date, cancellation_detected_at_utc
-         FROM invoices WHERE uuid = ?`, row.uuid,
-      );
-      if (existing) {
-        await matchExistingInvoice(db, batchId, existing, row, issues, now);
-        matched += 1;
-      } else {
-        await insertExcelInvoice(db, batchId, row, now);
-        imported += 1;
-      }
+  for (const row of parsed.rows) {
+    const existing = await db.getFirstAsync<{
+      id: string; uuid: string; issuer_rfc: string; invoice_date: string; total_minor: number;
+      cfdi_status: string; cancellation_date: string | null; cancellation_detected_at_utc: string | null;
+    }>(
+      `SELECT id, uuid, issuer_rfc, invoice_date, total_minor, cfdi_status, cancellation_date, cancellation_detected_at_utc
+       FROM invoices WHERE uuid = ?`, row.uuid,
+    );
+    if (existing) {
+      if (await matchExistingInvoice(db, batchId, existing, row, issues, now)) updatedCancellations += 1;
+      matched += 1;
+    } else {
+      await insertExcelInvoice(db, batchId, row, now);
+      imported += 1;
     }
+  }
 
-    const summary = {
-      sheetName: parsed.sheetName,
-      selectedRows: parsed.rows.length + parsed.issues.length + parsed.skippedTypes + parsed.duplicates,
-      imported,
-      matched,
-      duplicates: parsed.duplicates,
-      skippedNonIncome: parsed.skippedTypes,
-      errors: issues.length,
-    };
-    for (const issue of issues) await saveIssue(db, batchId, asset, issue, now);
-    const status = issues.length ? "COMPLETED_WITH_ERRORS" : "COMPLETED";
-    await db.runAsync(
-      "UPDATE import_batches SET completed_at_utc = ?, status = ?, summary_json = ? WHERE id = ?",
-      new Date().toISOString(), status, JSON.stringify(summary), batchId,
-    );
-    await queueOperation(db, now, `import_batch:${batchId}`, "import_batch", batchId, { id: batchId, sourceType: "EXCEL", sourceHash, summary });
-  });
-
-  return {
-    batchId,
+  const summary = {
+    readerVersion: EXCEL_READER_VERSION,
     sheetName: parsed.sheetName,
     selectedRows: parsed.rows.length + parsed.issues.length + parsed.skippedTypes + parsed.duplicates,
     imported,
@@ -224,5 +245,14 @@ export async function importExcelControl(db: SQLiteDatabase, asset: DocumentPick
     duplicates: parsed.duplicates,
     skippedNonIncome: parsed.skippedTypes,
     errors: issues.length,
+    updatedCancellations,
   };
+  for (const issue of issues) await saveIssue(db, batchId, asset, issue, now);
+  const status = issues.length ? "COMPLETED_WITH_ERRORS" : "COMPLETED";
+  await db.runAsync(
+    "UPDATE import_batches SET completed_at_utc = ?, status = ?, summary_json = ? WHERE id = ?",
+    new Date().toISOString(), status, JSON.stringify(summary), batchId,
+  );
+  await queueOperation(db, now, `import_batch:${batchId}`, "import_batch", batchId, { id: batchId, sourceType: "EXCEL", sourceHash, summary });
+  return { batchId, ...summary, alreadyImported: false };
 }

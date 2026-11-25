@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { router } from "expo-router";
 import * as AuthSession from "expo-auth-session";
@@ -21,10 +21,10 @@ export default function Settings() {
   const exchangedCode = useRef<string | null>(null);
   const redirectUri = AuthSession.makeRedirectUri({ scheme: "oneniecontrol", path: "auth" });
   const issuer = tenant || "organizations";
-  const endpoints = {
+  const endpoints = useMemo(() => ({
     authorizationEndpoint: `https://login.microsoftonline.com/${issuer}/oauth2/v2.0/authorize`,
     tokenEndpoint: `https://login.microsoftonline.com/${issuer}/oauth2/v2.0/token`,
-  };
+  }), [issuer]);
   const [request, response, promptAsync] = AuthSession.useAuthRequest({
     clientId,
     redirectUri,
@@ -35,20 +35,8 @@ export default function Settings() {
 
   useEffect(() => {
     if (!response) return;
-    if (response.type === "cancel" || response.type === "dismiss") {
-      setStatus("Inicio de sesión cancelado; OneDrive sigue desconectado");
-      return;
-    }
-    if (response.type === "locked" || response.type === "opened") {
-      setStatus("Completa el inicio de sesión en el navegador de Microsoft");
-      return;
-    }
-    if (response.type === "error") {
-      const detail = response.error?.message || response.params.error_description || response.errorCode || "Microsoft rechazó la solicitud";
-      setStatus(`Error de Entra: ${detail}`);
-      return;
-    }
-    if (response.type !== "success" || !request?.codeVerifier) return;
+    if (response.type !== "success") return;
+    if (!request?.codeVerifier) return;
 
     const code = response.params.code;
     if (!code || exchangedCode.current === code) return;
@@ -67,7 +55,7 @@ export default function Settings() {
       const detail = error instanceof Error ? error.message : "No se pudo intercambiar el código de autorización";
       setStatus(`Error al obtener token: ${detail}`);
     }).finally(() => setBusy(false));
-  }, [response, request, redirectUri]);
+  }, [endpoints, response, request, redirectUri]);
 
   const authReady = Boolean(clientId && tenant && request);
 
@@ -79,6 +67,8 @@ export default function Settings() {
       const authResult = await promptAsync();
       if (authResult.type === "cancel" || authResult.type === "dismiss") {
         setStatus("Inicio de sesión cancelado; OneDrive sigue desconectado");
+      } else if (authResult.type === "locked" || authResult.type === "opened") {
+        setStatus("Completa el inicio de sesión en el navegador de Microsoft");
       } else if (authResult.type === "error") {
         const detail = authResult.error?.message || authResult.params.error_description || authResult.errorCode || "Microsoft rechazó la solicitud";
         setStatus(`Error de Entra: ${detail}`);

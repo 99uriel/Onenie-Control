@@ -1,6 +1,6 @@
 import type { SQLiteDatabase } from "expo-sqlite";
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 4;
 
 const INITIAL_SCHEMA = `
 CREATE TABLE suppliers (
@@ -356,6 +356,17 @@ const INITIAL_CLOSING_CHECKS = [
   { id: "closing-bank-fees", label: "Registrar comisiones bancarias", order: 40 },
 ] as const;
 
+const INITIAL_RESPONSIBLES = [
+  { id: "10000000-0000-4000-8000-000000000001", syncId: "20000000-0000-4000-8000-000000000001", code: "person:uriel", name: "Uriel", kind: "PERSON", isMine: 1, isCashHandling: 0 },
+  { id: "10000000-0000-4000-8000-000000000002", syncId: "20000000-0000-4000-8000-000000000002", code: "person:nayeli", name: "Nayeli", kind: "PERSON", isMine: 0, isCashHandling: 0 },
+  { id: "10000000-0000-4000-8000-000000000003", syncId: "20000000-0000-4000-8000-000000000003", code: "person:lorena", name: "Lorena", kind: "PERSON", isMine: 0, isCashHandling: 0 },
+  { id: "10000000-0000-4000-8000-000000000004", syncId: "20000000-0000-4000-8000-000000000004", code: "area:refacciones", name: "Refacciones", kind: "AREA", isMine: 0, isCashHandling: 0 },
+  { id: "10000000-0000-4000-8000-000000000005", syncId: "20000000-0000-4000-8000-000000000005", code: "area:caja-chica", name: "Caja chica", kind: "AREA", isMine: 0, isCashHandling: 1 },
+  { id: "10000000-0000-4000-8000-000000000006", syncId: "20000000-0000-4000-8000-000000000006", code: "area:cxp-por-confirmar", name: "Cuentas por pagar — responsable por confirmar", kind: "AREA", isMine: 0, isCashHandling: 0 },
+  { id: "10000000-0000-4000-8000-000000000007", syncId: "20000000-0000-4000-8000-000000000007", code: "area:auxiliar-contable-legacy", name: "Auxiliar contable (clasificación anterior)", kind: "AREA", isMine: 0, isCashHandling: 0 },
+  { id: "10000000-0000-4000-8000-000000000008", syncId: "20000000-0000-4000-8000-000000000008", code: "area:contadora-legacy", name: "Contadora (clasificación anterior)", kind: "AREA", isMine: 0, isCashHandling: 0 },
+] as const;
+
 export async function migrateDatabase(db: SQLiteDatabase): Promise<void> {
   await db.execAsync("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
   const result = await db.getFirstAsync<{ user_version: number }>("PRAGMA user_version");
@@ -378,7 +389,163 @@ export async function migrateDatabase(db: SQLiteDatabase): Promise<void> {
           now,
         );
       }
-      await db.execAsync(`PRAGMA user_version = ${SCHEMA_VERSION};`);
+      await db.execAsync("PRAGMA user_version = 1;");
+    });
+  }
+
+  if (currentVersion < 2) {
+    const now = new Date().toISOString();
+    await db.withTransactionAsync(async () => {
+      await db.execAsync(`
+        CREATE TABLE responsibles (
+          id TEXT PRIMARY KEY NOT NULL,
+          sync_id TEXT NOT NULL UNIQUE,
+          code TEXT NOT NULL UNIQUE,
+          name TEXT NOT NULL,
+          kind TEXT NOT NULL CHECK (kind IN ('PERSON', 'AREA')),
+          is_mine INTEGER NOT NULL DEFAULT 0 CHECK (is_mine IN (0, 1)),
+          is_cash_handling INTEGER NOT NULL DEFAULT 0 CHECK (is_cash_handling IN (0, 1)),
+          is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+          created_at_utc TEXT NOT NULL,
+          updated_at_utc TEXT NOT NULL
+        );
+        CREATE UNIQUE INDEX responsibles_single_mine_idx ON responsibles(is_mine) WHERE is_mine = 1;
+        CREATE UNIQUE INDEX responsibles_single_cash_idx ON responsibles(is_cash_handling) WHERE is_cash_handling = 1;
+      `);
+      for (const responsible of INITIAL_RESPONSIBLES) {
+        await db.runAsync(
+          `INSERT INTO responsibles (id, sync_id, code, name, kind, is_mine, is_cash_handling, created_at_utc, updated_at_utc)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          responsible.id, responsible.syncId, responsible.code, responsible.name, responsible.kind,
+          responsible.isMine, responsible.isCashHandling, now, now,
+        );
+      }
+
+      await db.execAsync(`
+        ALTER TABLE invoices RENAME COLUMN responsible_code TO legacy_responsible_code;
+        ALTER TABLE invoices ADD COLUMN responsible_id TEXT REFERENCES responsibles(id) ON DELETE RESTRICT;
+        UPDATE invoices SET responsible_id = (
+          SELECT id FROM responsibles WHERE code = CASE legacy_responsible_code
+            WHEN 'cuentas_por_pagar' THEN 'area:cxp-por-confirmar'
+            WHEN 'refacciones' THEN 'area:refacciones'
+            WHEN 'caja_chica' THEN 'area:caja-chica'
+            WHEN 'auxiliar_contable' THEN 'area:auxiliar-contable-legacy'
+            WHEN 'contadora' THEN 'area:contadora-legacy'
+            ELSE NULL
+          END
+        );
+        CREATE INDEX invoices_responsible_period_idx ON invoices(responsible_id, management_period, invoice_date);
+
+        ALTER TABLE classification_rules RENAME TO classification_rules_legacy;
+        CREATE TABLE classification_rules (
+          id TEXT PRIMARY KEY NOT NULL,
+          sync_id TEXT NOT NULL UNIQUE,
+          issuer_rfc_normalized TEXT NOT NULL UNIQUE,
+          responsible_id TEXT NOT NULL REFERENCES responsibles(id) ON DELETE RESTRICT,
+          is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+          created_at_utc TEXT NOT NULL,
+          updated_at_utc TEXT NOT NULL
+        );
+        INSERT INTO classification_rules (id, sync_id, issuer_rfc_normalized, responsible_id, is_active, created_at_utc, updated_at_utc)
+        SELECT old.id, old.sync_id, old.issuer_rfc_normalized,
+          (SELECT id FROM responsibles WHERE code = CASE old.responsible_code
+            WHEN 'cuentas_por_pagar' THEN 'area:cxp-por-confirmar'
+            WHEN 'refacciones' THEN 'area:refacciones'
+            WHEN 'caja_chica' THEN 'area:caja-chica'
+            WHEN 'auxiliar_contable' THEN 'area:auxiliar-contable-legacy'
+            WHEN 'contadora' THEN 'area:contadora-legacy'
+          END),
+          old.is_active, old.created_at_utc, old.updated_at_utc
+        FROM classification_rules_legacy old;
+        DROP TABLE classification_rules_legacy;
+      `);
+      await db.execAsync("PRAGMA user_version = 2;");
+    });
+  }
+
+  if (currentVersion < 3) {
+    await db.withTransactionAsync(async () => {
+      await db.execAsync(`
+        CREATE TABLE inventory_sessions (
+          id TEXT PRIMARY KEY NOT NULL,
+          sync_id TEXT NOT NULL UNIQUE,
+          name TEXT NOT NULL,
+          source_type TEXT NOT NULL CHECK (source_type IN ('SYNTHETIC_DEMO', 'ORDERS_IMPORT')),
+          status TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'CLOSED')),
+          expected_snapshot_json TEXT NOT NULL,
+          expected_snapshot_sha256 TEXT NOT NULL,
+          started_at_utc TEXT NOT NULL,
+          closed_at_utc TEXT
+        );
+
+        CREATE TABLE inventory_expected_units (
+          id TEXT PRIMARY KEY NOT NULL,
+          session_id TEXT NOT NULL REFERENCES inventory_sessions(id) ON DELETE RESTRICT,
+          vin_normalized TEXT NOT NULL,
+          make TEXT,
+          model TEXT,
+          model_year INTEGER,
+          color TEXT,
+          plates TEXT,
+          UNIQUE(session_id, vin_normalized)
+        );
+
+        CREATE INDEX inventory_expected_session_idx ON inventory_expected_units(session_id, vin_normalized);
+        CREATE UNIQUE INDEX inventory_single_open_session_idx ON inventory_sessions(status) WHERE status = 'OPEN';
+        CREATE TABLE inventory_scans (
+          id TEXT PRIMARY KEY NOT NULL,
+          sync_id TEXT NOT NULL UNIQUE,
+          session_id TEXT NOT NULL REFERENCES inventory_sessions(id) ON DELETE RESTRICT,
+          expected_unit_id TEXT REFERENCES inventory_expected_units(id) ON DELETE RESTRICT,
+          vin_normalized TEXT NOT NULL,
+          result TEXT NOT NULL CHECK (result IN ('MATCHED', 'DISCREPANCY', 'SURPLUS')),
+          observed_make TEXT,
+          observed_model TEXT,
+          observed_year INTEGER,
+          observed_color TEXT,
+          observed_plates TEXT,
+          location TEXT,
+          notes TEXT,
+          scanned_at_utc TEXT NOT NULL,
+          UNIQUE(session_id, vin_normalized)
+        );
+
+        CREATE INDEX inventory_scans_session_time_idx ON inventory_scans(session_id, scanned_at_utc);
+        CREATE TRIGGER inventory_scan_immutable_update
+        BEFORE UPDATE ON inventory_scans
+        BEGIN SELECT RAISE(ABORT, 'inventory scan history is immutable'); END;
+        CREATE TRIGGER inventory_scan_immutable_delete
+        BEFORE DELETE ON inventory_scans
+        BEGIN SELECT RAISE(ABORT, 'inventory scan history is immutable'); END;
+        PRAGMA user_version = 3;
+      `);
+    });
+  }
+
+  if (currentVersion < 4) {
+    await db.withTransactionAsync(async () => {
+      await db.execAsync(`
+        ALTER TABLE inventory_sessions
+        ADD COLUMN snapshot_sealed INTEGER NOT NULL DEFAULT 0 CHECK (snapshot_sealed IN (0, 1));
+        UPDATE inventory_sessions SET snapshot_sealed = 1;
+
+        CREATE TRIGGER inventory_expected_immutable_insert
+        BEFORE INSERT ON inventory_expected_units
+        WHEN (SELECT snapshot_sealed FROM inventory_sessions WHERE id = NEW.session_id) = 1
+        BEGIN SELECT RAISE(ABORT, 'inventory snapshot is immutable'); END;
+        CREATE TRIGGER inventory_expected_immutable_update
+        BEFORE UPDATE ON inventory_expected_units
+        WHEN (SELECT snapshot_sealed FROM inventory_sessions WHERE id = OLD.session_id) = 1
+        BEGIN SELECT RAISE(ABORT, 'inventory snapshot is immutable'); END;
+        CREATE TRIGGER inventory_expected_immutable_delete
+        BEFORE DELETE ON inventory_expected_units
+        WHEN (SELECT snapshot_sealed FROM inventory_sessions WHERE id = OLD.session_id) = 1
+        BEGIN SELECT RAISE(ABORT, 'inventory snapshot is immutable'); END;
+        CREATE TRIGGER inventory_snapshot_hash_immutable
+        BEFORE UPDATE OF expected_snapshot_json, expected_snapshot_sha256 ON inventory_sessions
+        BEGIN SELECT RAISE(ABORT, 'inventory snapshot hash is immutable'); END;
+        PRAGMA user_version = 4;
+      `);
     });
   }
 }

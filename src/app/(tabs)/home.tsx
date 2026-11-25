@@ -1,6 +1,7 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { ActivityIndicator, Modal, Pressable, ScrollView, Text, View } from "react-native";
 import { useSQLiteContext } from "expo-sqlite";
+import { router, useFocusEffect } from "expo-router";
 import Svg, { Circle } from "react-native-svg";
 import { Screen } from "../../components/Screen";
 import { Heading } from "../../components/Heading";
@@ -22,18 +23,19 @@ function formatPeriod(period: string) {
 function Label({children}:{children:string}) { return <Text style={{color:colors.muted,fontSize:11,fontWeight:"500",letterSpacing:1.5}}>{children}</Text>; }
 function Dot({color}:{color:string}) { return <View style={{width:8,height:8,borderRadius:4,backgroundColor:color}}/>; }
 function Metric({label,value,status,color}:{label:string;value:string;status:string;color:string}) { return <View style={[card,{flex:1,minHeight:120,gap:8}]}><Label>{label}</Label><Text style={{color:colors.text,fontSize:29,fontWeight:"700"}}>{value}</Text><View style={{flexDirection:"row",alignItems:"center",gap:6}}><Dot color={color}/><Text style={{color:colors.muted,fontSize:12}}>{status}</Text></View></View>; }
-function AlertRow({color,children}:{color:string;children:string}) { return <View style={{minHeight:48,flexDirection:"row",alignItems:"center",gap:10,borderTopWidth:1,borderTopColor:colors.border}}><Dot color={color}/><Text style={{color:colors.secondary,fontSize:13,flex:1}}>{children}</Text><Text style={{color:colors.muted,fontSize:20}}>›</Text></View>; }
+function AlertRow({color,children,onPress}:{color:string;children:string;onPress:()=>void}) { return <Pressable accessibilityRole="button" accessibilityLabel={children} onPress={onPress} style={{minHeight:52,flexDirection:"row",alignItems:"center",gap:10,borderTopWidth:1,borderTopColor:colors.border}}><Dot color={color}/><Text style={{color:colors.secondary,fontSize:13,flex:1}}>{children}</Text><Text style={{color:colors.muted,fontSize:20}}>›</Text></Pressable>; }
 
 export default function Home(){
   const db = useSQLiteContext();
   const [selectedPeriod, setSelectedPeriod] = useState(() => periodKeyForDate(new Date()));
   const [localPeriods, setLocalPeriods] = useState<LocalPeriod[]>([]);
   const [periodPickerVisible, setPeriodPickerVisible] = useState(false);
-  const [loadingPeriods, setLoadingPeriods] = useState(false);
+  const [loadingPeriods, setLoadingPeriods] = useState(true);
   const [periodLoadError, setPeriodLoadError] = useState("");
+  const periodRequest = useRef(0);
 
-  const openPeriodPicker = useCallback(async () => {
-    setPeriodPickerVisible(true);
+  const loadPeriods = useCallback(async () => {
+    const request = ++periodRequest.current;
     setLoadingPeriods(true);
     setPeriodLoadError("");
     try {
@@ -43,36 +45,48 @@ export default function Home(){
          GROUP BY management_period
          ORDER BY management_period DESC`,
       );
+      if (request !== periodRequest.current) return;
       const currentPeriod = periodKeyForDate(new Date());
       const options = rows.some((row) => row.period === currentPeriod)
         ? rows
         : [{ period: currentPeriod, invoice_count: 0 }, ...rows];
       setLocalPeriods(options);
-      if (!options.some((option) => option.period === selectedPeriod)) setSelectedPeriod(currentPeriod);
+      setSelectedPeriod((previous) => options.some((option) => option.period === previous) ? previous : currentPeriod);
     } catch {
-      setPeriodLoadError("No se pudieron consultar los periodos guardados en este dispositivo.");
+      if (request === periodRequest.current) setPeriodLoadError("No se pudieron consultar los periodos guardados en este dispositivo.");
     } finally {
-      setLoadingPeriods(false);
+      if (request === periodRequest.current) setLoadingPeriods(false);
     }
-  }, [db, selectedPeriod]);
+  }, [db]);
 
-  const selectedPeriodCount = localPeriods.find((period) => period.period === selectedPeriod)?.invoice_count ?? 0;
+  useFocusEffect(useCallback(() => {
+    void loadPeriods();
+    return () => { periodRequest.current++; };
+  }, [loadPeriods]));
+
+  const selectedPeriodCount = localPeriods.find((period) => period.period === selectedPeriod)?.invoice_count;
+  let countLabel = "Cargando…";
+  if (!loadingPeriods) {
+    countLabel = periodLoadError || selectedPeriodCount === undefined
+      ? "Consulta no disponible"
+      : `${selectedPeriodCount} ${selectedPeriodCount === 1 ? "factura local" : "facturas locales"}`;
+  }
 
   return <Screen>
     <Heading title="ONENIE CONTROL" settings/>
     <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between"}}>
-      <Pressable accessibilityRole="button" accessibilityLabel={`Cambiar periodo. ${formatPeriod(selectedPeriod)}`} onPress={() => void openPeriodPicker()} style={{paddingHorizontal:16,height:44,borderRadius:22,borderWidth:1,borderColor:colors.border,backgroundColor:colors.surface,justifyContent:"center"}}>
+      <Pressable accessibilityRole="button" accessibilityLabel={`Cambiar periodo. ${formatPeriod(selectedPeriod)}`} onPress={() => setPeriodPickerVisible(true)} style={{paddingHorizontal:16,height:44,borderRadius:22,borderWidth:1,borderColor:colors.border,backgroundColor:colors.surface,justifyContent:"center"}}>
         <Text style={{color:colors.text,fontSize:14,fontWeight:"500"}}>{formatPeriod(selectedPeriod)}  ▾</Text>
       </Pressable>
-      <View style={{alignItems:"flex-end",gap:4}}><Label>FACTURAS DEL PERIODO</Label><Text style={{color:colors.secondary,fontSize:13}}>{selectedPeriodCount} {selectedPeriodCount === 1 ? "factura local" : "facturas locales"}</Text></View>
+      <View style={{alignItems:"flex-end",gap:4}}><Label>FACTURAS DEL PERIODO</Label><Text style={{color:colors.secondary,fontSize:13}}>{countLabel}</Text></View>
     </View>
     <View style={[card,{flexDirection:"row",alignItems:"center",gap:18}]}>
       <View style={{width:104,height:104,alignItems:"center",justifyContent:"center"}}><Svg width={104} height={104} viewBox="0 0 104 104"><Circle cx={52} cy={52} r={44} fill="none" stroke={colors.border} strokeWidth={9}/><Circle cx={52} cy={52} r={44} fill="none" stroke={colors.accent} strokeWidth={9} strokeLinecap="round" strokeDasharray="0 276.5" transform="rotate(-90 52 52)"/></Svg><Text style={{position:"absolute",color:colors.text,fontSize:22,fontWeight:"700"}}>—</Text></View>
-      <View style={{flex:1,gap:10}}><Label>AVANCE DEL PERIODO</Label><Text style={{color:colors.secondary,fontSize:13,lineHeight:19}}>Los indicadores aparecerán al importar información local.</Text><View style={{flexDirection:"row",alignItems:"center",gap:8}}><Dot color={colors.pending}/><Text style={{color:colors.muted,fontSize:12}}>Cierre mensual configurable</Text></View></View>
+      <View style={{flex:1,gap:10}}><Label>AVANCE DEL PERIODO</Label><Text style={{color:colors.secondary,fontSize:13,lineHeight:19}}>El avance contable aún no se calcula.</Text><View style={{flexDirection:"row",alignItems:"center",gap:8}}><Dot color={colors.pending}/><Text style={{color:colors.muted,fontSize:12}}>Cierre mensual configurable</Text></View></View>
     </View>
-    <View style={{flexDirection:"row",gap:12}}><Metric label="PENDIENTE DE REGISTRO CONTABLE" value="—" status="Sin datos" color={colors.pending}/><Metric label="PENDIENTES PARA PROCESAR A PAGO" value="—" status="Sin datos" color={colors.pending}/></View>
-    <View style={{flexDirection:"row",gap:12}}><Metric label="PAGADAS" value="—" status="Sin datos" color={colors.success}/><Metric label="CON XML" value="—" status="Sin datos" color={colors.pending}/></View>
-    <View style={[card,{paddingHorizontal:12,paddingBottom:8,gap:4}]}><View style={{height:34,flexDirection:"row",alignItems:"center",justifyContent:"space-between",paddingHorizontal:8}}><Label>REQUIERE ATENCIÓN</Label><Text style={{color:colors.muted,fontSize:12}}>Sin alertas locales</Text></View><AlertRow color={colors.pending}>Importa archivos para consultar alertas</AlertRow></View>
+    <View style={{flexDirection:"row",gap:12}}><Metric label="PENDIENTE DE REGISTRO CONTABLE" value="—" status="Sin calcular" color={colors.pending}/><Metric label="PENDIENTES PARA PROCESAR A PAGO" value="—" status="Sin calcular" color={colors.pending}/></View>
+    <View style={{flexDirection:"row",gap:12}}><Metric label="PAGADAS" value="—" status="Sin calcular" color={colors.success}/><Metric label="CON XML" value="—" status="Sin calcular" color={colors.pending}/></View>
+    <View style={[card,{paddingHorizontal:12,paddingBottom:8,gap:4}]}><View style={{height:34,justifyContent:"center",paddingHorizontal:8}}><Label>REQUIERE ATENCIÓN</Label></View><AlertRow color={colors.pending} onPress={() => router.navigate("/(tabs)/importar")}>Revisar pendientes de importación</AlertRow></View>
     <Text style={{color:colors.muted,fontSize:11,textAlign:"center"}}>La información se administra localmente en el dispositivo.</Text>
 
     <Modal visible={periodPickerVisible} animationType="slide" transparent onRequestClose={() => setPeriodPickerVisible(false)}>
@@ -84,7 +98,7 @@ export default function Home(){
             <Pressable accessibilityRole="button" accessibilityLabel="Cerrar" onPress={() => setPeriodPickerVisible(false)} style={{width:40,height:40,alignItems:"center",justifyContent:"center",borderRadius:20,backgroundColor:colors.surfaceAlt}}><Text style={{color:colors.text,fontSize:20}}>×</Text></Pressable>
           </View>
           {loadingPeriods ? <ActivityIndicator color={colors.accent}/> : null}
-          {periodLoadError ? <Text accessibilityRole="alert" style={{color:colors.pending,fontSize:13}}>{periodLoadError}</Text> : null}
+          {periodLoadError ? <View style={{gap:8}}><Text accessibilityRole="alert" style={{color:colors.pending,fontSize:13}}>{periodLoadError}</Text><Pressable accessibilityRole="button" onPress={() => void loadPeriods()} style={{minHeight:44,justifyContent:"center"}}><Text style={{color:colors.accent}}>Reintentar consulta</Text></Pressable></View> : null}
           {!loadingPeriods && !periodLoadError ? <ScrollView style={{maxHeight:420}} contentContainerStyle={{gap:8}}>
             {localPeriods.map((period) => {
               const selected = selectedPeriod === period.period;

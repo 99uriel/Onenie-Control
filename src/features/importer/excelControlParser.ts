@@ -34,7 +34,13 @@ function findHeaderRow(rows: XlsxRow[]) {
 function dateCell(value: string | undefined): string | null {
   const raw = value?.trim();
   if (!raw) return null;
-  if (/^\d{4}-\d{2}-\d{2}(?:T.*)?$/.test(raw)) return raw;
+  const iso = /^(\d{4})-(\d{2})-(\d{2})(?:[ T]((?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?))?$/.exec(raw);
+  if (iso) {
+    const [year, month, day] = iso.slice(1, 4).map(Number);
+    const check = new Date(Date.UTC(year!, month! - 1, day!));
+    if (check.getUTCFullYear() !== year || check.getUTCMonth() + 1 !== month || check.getUTCDate() !== day) return null;
+    return iso[4] ? `${raw.slice(0, 10)}T${iso[4]}` : raw;
+  }
   const serial = Number(raw);
   if (Number.isFinite(serial) && serial >= 1 && serial <= 2958465) {
     const date = new Date(Date.UTC(1899, 11, 30) + Math.floor(serial) * 86_400_000);
@@ -70,13 +76,11 @@ function parseRow(row: XlsxRow): ExcelControlRow {
   const issuerName = (row.cells[2] ?? "").trim();
   const invoiceDate = dateCell(row.cells[6]);
   const totalMinor = moneyToMinor(row.cells[8]);
-  const cfdiType = (row.cells[9] ?? "").trim().toUpperCase();
   if (!/^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/.test(uuid)) throw new Error("UUID vacío o con formato inválido.");
   if (!/^[A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3}$/.test(issuerRfc)) throw new Error("RFC emisor vacío o con formato inválido.");
   if (!issuerName) throw new Error("Falta el nombre del emisor.");
   if (!invoiceDate) throw new Error("La fecha de emisión está vacía o no se reconoce.");
   if (totalMinor === null) throw new Error("El total está vacío o no tiene una precisión monetaria admitida.");
-  if (cfdiType !== "I") throw new Error("El tipo de CFDI no es ingreso.");
   const status = (row.cells[10] ?? "").trim();
   return {
     rowNumber: row.rowNumber,
@@ -86,7 +90,7 @@ function parseRow(row: XlsxRow): ExcelControlRow {
     invoiceDate,
     certificationDate: dateCell(row.cells[7]),
     totalMinor,
-    cfdiType,
+    cfdiType: "I",
     isCancelled: status === "0",
     cancellationDate: dateCell(row.cells[11]),
   };
@@ -108,9 +112,13 @@ export function parseExcelControl(rows: XlsxRow[], sheetName: string): ParsedExc
   for (const row of rows.slice(headerIndex + 1)) {
     const hasData = Object.values(row.cells).some((value) => value.trim() !== "");
     if (!hasData) continue;
-    const type = (row.cells[9] ?? "").trim().toUpperCase();
+    const type = normalizeHeader(row.cells[9] ?? "");
     if (!type) { issues.push({ rowNumber: row.rowNumber, code: "TIPO_CFDI_VACIO", details: "Falta el tipo CFDI en la columna J." }); continue; }
-    if (type !== "I") { skippedTypes += 1; continue; }
+    if (["p", "pago", "e", "egreso", "t", "traslado", "n", "nomina"].includes(type)) { skippedTypes += 1; continue; }
+    if (type !== "i" && type !== "ingreso") {
+      issues.push({ rowNumber: row.rowNumber, code: "TIPO_CFDI_DESCONOCIDO", details: "El tipo de CFDI de la columna J no se reconoce." });
+      continue;
+    }
     try {
       const parsed = parseRow(row);
       const previous = seen.get(parsed.uuid);

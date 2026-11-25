@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, Alert, Pressable, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Alert, Modal, Pressable, Text, TextInput, View } from "react-native";
 import { useSQLiteContext } from "expo-sqlite";
 import { Screen } from "../../components/Screen";
 import { Heading } from "../../components/Heading";
+import { ClosingChecklistSkeleton, useDelayedLoading } from "../../components/LoadingSkeleton";
 import { colors } from "../../theme/tokens";
 import {
   addClosingCheck,
   closeMonthlyPeriod,
   ensureClosingChecklist,
+  getClosingPeriodState,
   getClosingChecklist,
-  isPeriodClosed,
+  reopenMonthlyPeriod,
   setClosingCheckCompleted,
   type ClosingCheck,
 } from "../../features/database/closingRepository";
@@ -29,32 +31,42 @@ function periodLabel(periodKey: string) {
   return label.charAt(0).toLocaleUpperCase("es-MX") + label.slice(1);
 }
 
+function localTimestamp(value: string | null) {
+  if (!value) return "";
+  return new Date(value).toLocaleString("es-MX", { dateStyle: "medium", timeStyle: "short" });
+}
+
 export default function Cierre() {
   const db = useSQLiteContext();
   const [monthOffset, setMonthOffset] = useState(0);
   const periodKey = useMemo(() => periodAtOffset(monthOffset), [monthOffset]);
   const [checks, setChecks] = useState<ClosingCheck[]>([]);
   const [closed, setClosed] = useState(false);
+  const [closedAtUtc, setClosedAtUtc] = useState<string | null>(null);
+  const [lastReopenedAtUtc, setLastReopenedAtUtc] = useState<string | null>(null);
+  const [confirmation, setConfirmation] = useState<"close" | "reopen" | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [newCheck, setNewCheck] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
+  const showLoadingSkeleton = useDelayedLoading(loading);
 
   useEffect(() => {
     let mounted = true;
-    setLoading(true);
-    setLoadError("");
     void (async () => {
       try {
         await ensureClosingChecklist(db, periodKey);
-        const [rows, isClosedNow] = await Promise.all([
+        const [rows, periodState] = await Promise.all([
           getClosingChecklist(db, periodKey),
-          isPeriodClosed(db, periodKey),
+          getClosingPeriodState(db, periodKey),
         ]);
         if (mounted) {
           setChecks(rows);
-          setClosed(isClosedNow);
+          setClosed(periodState.status === "CLOSED");
+          setClosedAtUtc(periodState.closed_at_utc);
+          setLastReopenedAtUtc(periodState.latest_reopened_at_utc);
+          setLoadError("");
         }
       } catch {
         if (mounted) setLoadError("No se pudo abrir el checklist local. Vuelve a entrar a esta pantalla.");
@@ -73,6 +85,7 @@ export default function Cierre() {
     setBusy(true);
     try {
       await setClosingCheckCompleted(db, check, check.is_completed !== 1);
+      setLoading(true);
       setRefreshKey((value) => value + 1);
     } catch (error) {
       Alert.alert("No se guardó el cambio", error instanceof Error ? error.message : "Intenta de nuevo.");
@@ -92,6 +105,7 @@ export default function Cierre() {
     try {
       await addClosingCheck(db, periodKey, label);
       setNewCheck("");
+      setLoading(true);
       setRefreshKey((value) => value + 1);
     } catch (error) {
       const message = error instanceof Error && error.message.includes("UNIQUE")
@@ -103,11 +117,18 @@ export default function Cierre() {
     }
   }, [busy, closed, db, newCheck, periodKey]);
 
-  const onClose = useCallback(async () => {
+  const onClose = useCallback(() => {
+    if (busy || closed || !allComplete) return;
+    setConfirmation("close");
+  }, [allComplete, busy, closed]);
+
+  const confirmClose = useCallback(async () => {
     if (busy || closed || !allComplete) return;
     setBusy(true);
     try {
       await closeMonthlyPeriod(db, periodKey);
+      setConfirmation(null);
+      setLoading(true);
       setRefreshKey((value) => value + 1);
     } catch (error) {
       Alert.alert("No se cerró el mes", error instanceof Error ? error.message : "Intenta de nuevo.");
@@ -116,42 +137,89 @@ export default function Cierre() {
     }
   }, [allComplete, busy, closed, db, periodKey]);
 
+  const onReopen = useCallback(async () => {
+    if (busy || !closed) return;
+    setBusy(true);
+    try {
+      await reopenMonthlyPeriod(db, periodKey);
+      setConfirmation(null);
+      setLoading(true);
+      setRefreshKey((value) => value + 1);
+    } catch (error) {
+      Alert.alert("No se reabrió el mes", error instanceof Error ? error.message : "Intenta de nuevo.");
+    } finally {
+      setBusy(false);
+    }
+  }, [busy, closed, db, periodKey]);
+
   return <Screen>
     <Heading title="Cierre"/>
     <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
       <View style={{ flexDirection: "row", alignItems: "center", height: 44, paddingHorizontal: 8, borderRadius: 22, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border }}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Mes anterior" disabled={busy || loading} onPress={() => setMonthOffset((value) => Math.max(-36, value - 1))} style={{ width: 34, alignItems: "center" }}><Text style={{ color: colors.accent, fontSize: 22 }}>‹</Text></Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="Mes anterior" disabled={busy || loading} onPress={() => { setLoading(true); setLoadError(""); setMonthOffset((value) => Math.max(-36, value - 1)); }} style={{ width: 34, alignItems: "center" }}><Text style={{ color: colors.accent, fontSize: 22 }}>‹</Text></Pressable>
         <Text style={{ color: colors.text, fontSize: 13, minWidth: 112, textAlign: "center" }}>{periodLabel(periodKey)}</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel="Mes siguiente" disabled={busy || loading || monthOffset >= 0} onPress={() => setMonthOffset((value) => Math.min(0, value + 1))} style={{ width: 34, alignItems: "center" }}><Text style={{ color: monthOffset < 0 ? colors.accent : colors.muted, fontSize: 22 }}>›</Text></Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="Mes siguiente" disabled={busy || loading || monthOffset >= 0} onPress={() => { setLoading(true); setLoadError(""); setMonthOffset((value) => Math.min(0, value + 1)); }} style={{ width: 34, alignItems: "center" }}><Text style={{ color: monthOffset < 0 ? colors.accent : colors.muted, fontSize: 22 }}>›</Text></Pressable>
       </View>
-      <View style={{ alignItems: "flex-end", gap: 4 }}><Text style={{ color: colors.muted, fontSize: 10.5, letterSpacing: 1 }}>PLAZO DE CIERRE</Text><Text style={{ color: closed ? colors.success : colors.pending, fontSize: 12 }}>{closed ? "Mes cerrado" : "Hasta el día 7 del siguiente"}</Text></View>
+      <View style={{ alignItems: "flex-end", gap: 4 }}><Text style={{ color: colors.muted, fontSize: 10.5, letterSpacing: 1 }}>{closed ? "MES CERRADO EL" : "PLAZO DE CIERRE"}</Text><Text style={{ color: closed ? colors.success : colors.pending, fontSize: 12 }}>{closed ? localTimestamp(closedAtUtc) : "Hasta el día 7 del siguiente"}</Text></View>
     </View>
 
     <View style={card}>
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}><Text style={{ color: colors.muted, fontSize: 11, letterSpacing: 1.5 }}>AVANCE DEL CIERRE</Text><Text style={{ color: colors.secondary }}><Text style={{ fontSize: 22, fontWeight: "700", color: colors.text }}>{complete}</Text> de {checks.length} checks</Text></View>
       <View style={{ height: 7, borderRadius: 4, backgroundColor: colors.border, overflow: "hidden" }}><View style={{ height: "100%", width: `${checks.length ? complete / checks.length * 100 : 0}%`, backgroundColor: colors.accent }}/></View>
-      {loading ? <ActivityIndicator color={colors.accent}/> : null}
+      {loading && checks.length > 0 ? <ActivityIndicator color={colors.accent}/> : null}
       {loadError ? <Text accessibilityRole="alert" style={{ color: colors.pending, fontSize: 12 }}>{loadError}</Text> : null}
     </View>
 
+    {loading && showLoadingSkeleton && checks.length === 0 ? <ClosingChecklistSkeleton /> : null}
     <View style={{ gap: 6 }}>
       <View style={{ flexDirection: "row", justifyContent: "space-between", paddingBottom: 8 }}><Text style={{ color: colors.muted, fontSize: 11, letterSpacing: 1.5 }}>CHECKS DEL CIERRE</Text><Text style={{ color: colors.muted, fontSize: 11 }}>Se repiten cada mes</Text></View>
-      {checks.map((check, index) => {
+      {!loading ? checks.map((check, index) => {
         const checked = check.is_completed === 1;
         return <Pressable key={check.id} disabled={busy || closed || loading} onPress={() => void onToggle(check)} accessibilityRole="checkbox" accessibilityState={{ checked, disabled: busy || closed }} accessibilityLabel={check.label} style={{ minHeight: 58, flexDirection: "row", alignItems: "center", gap: 8, borderTopWidth: index === 0 ? 0 : 1, borderTopColor: colors.border, opacity: busy && !checked ? 0.65 : 1 }}>
           <View style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}><View style={{ width: 26, height: 26, borderRadius: 8, alignItems: "center", justifyContent: "center", backgroundColor: checked ? colors.accent : "transparent", borderWidth: checked ? 0 : 2, borderColor: colors.checkbox }}>{checked && <Text style={{ color: colors.background, fontWeight: "700" }}>✓</Text>}</View></View>
           <View style={{ flex: 1, gap: 3 }}><Text style={{ fontSize: 13.5, fontWeight: "500", color: checked ? colors.muted : colors.text, textDecorationLine: checked ? "line-through" : "none" }}>{check.label}</Text><View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}><View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: checked ? colors.success : colors.pending }}/><Text style={{ fontSize: 12, color: colors.muted }}>{checked ? "Hecho" : "Pendiente"}</Text></View></View>
         </Pressable>;
-      })}
+      }) : null}
     </View>
 
-    {!closed && <View style={{ gap: 8 }}>
-      <TextInput value={newCheck} onChangeText={setNewCheck} editable={!busy && !loading} maxLength={120} placeholder="Nuevo check mensual" placeholderTextColor={colors.muted} returnKeyType="done" onSubmitEditing={() => void onAdd()} style={{ minHeight: 46, paddingHorizontal: 14, borderRadius: 14, borderWidth: 1, borderColor: colors.border, color: colors.text, backgroundColor: colors.surface }}/>
-      <Pressable accessibilityRole="button" disabled={busy || loading || !newCheck.trim()} onPress={() => void onAdd()} style={{ height: 44, alignItems: "center", justifyContent: "center", borderRadius: 14, borderStyle: "dashed", borderWidth: 1, borderColor: colors.checkbox, opacity: busy || loading || !newCheck.trim() ? 0.55 : 1 }}><Text style={{ color: colors.secondary }}>＋  Agregar check a este mes y los siguientes</Text></Pressable>
-    </View>}
+    <View style={{ gap: 8 }}>
+      <TextInput value={newCheck} onChangeText={setNewCheck} editable={!busy && !loading && !closed} maxLength={120} placeholder="Nuevo check mensual" placeholderTextColor={colors.muted} returnKeyType="done" onSubmitEditing={() => void onAdd()} style={{ minHeight: 46, paddingHorizontal: 14, borderRadius: 14, borderWidth: 1, borderColor: colors.border, color: closed ? colors.muted : colors.text, backgroundColor: colors.surface}}/>
+      <Pressable accessibilityRole="button" disabled={busy || loading || closed || !newCheck.trim()} onPress={() => void onAdd()} style={{ height: 44, alignItems: "center", justifyContent: "center", borderRadius: 14, borderStyle: "dashed", borderWidth: 1, borderColor: colors.checkbox, opacity: busy || loading || closed || !newCheck.trim() ? 0.55 : 1 }}><Text style={{ color: colors.secondary }}>＋  Agregar check a este mes y los siguientes</Text></Pressable>
+    </View>
 
-    <Pressable accessibilityRole="button" disabled={!allComplete || closed || loading || busy} onPress={() => void onClose()} style={{ minHeight: 48, alignItems: "center", justifyContent: "center", borderRadius: 14, backgroundColor: allComplete && !closed ? colors.accent : colors.surfaceAlt, opacity: busy ? 0.7 : 1 }}><Text style={{ color: allComplete && !closed ? colors.background : colors.muted, fontWeight: "600" }}>{closed ? "Mes cerrado" : "Marcar mes como cerrado"}</Text></Pressable>
+    <Pressable accessibilityRole="button" disabled={(!closed && !allComplete) || loading || busy} onPress={() => closed ? setConfirmation("reopen") : void onClose()} style={{ minHeight: 48, alignItems: "center", justifyContent: "center", borderRadius: 14, backgroundColor: closed || allComplete ? colors.accent : colors.surfaceAlt, opacity: busy ? 0.7 : 1 }}><Text style={{ color: closed || allComplete ? colors.background : colors.muted, fontWeight: "600" }}>{closed ? "Reabrir mes" : "Marcar mes como cerrado"}</Text></Pressable>
     <Text style={{ fontSize: 12, color: colors.muted, textAlign: "center" }}>{closed ? "El cierre quedó guardado en el dispositivo." : allComplete ? "Todos los checks están completos." : `Completa los ${checks.length} checks para cerrar el mes.`}</Text>
+    {lastReopenedAtUtc ? <Text style={{ fontSize: 12, color: colors.muted, textAlign: "center" }}>Última reapertura: {localTimestamp(lastReopenedAtUtc)}</Text> : null}
     <Text style={{ color: colors.muted, fontSize: 11, textAlign: "center" }}>Cambios guardados offline y en cola para respaldo.</Text>
+
+    <Modal visible={confirmation === "close"} transparent animationType="fade" onRequestClose={() => setConfirmation(null)}>
+      <View style={{ flex: 1, justifyContent: "center", padding: 24, backgroundColor: "rgba(0,0,0,0.64)" }}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Cancelar cierre" onPress={() => setConfirmation(null)} style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0 }} />
+        <View style={{ padding: 22, borderRadius: 22, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, gap: 12 }}>
+          <Text style={{ color: colors.text, fontSize: 19, fontWeight: "700" }}>¿Estás seguro que quieres cerrar el mes?</Text>
+          <Text style={{ color: colors.accent, fontSize: 14, fontWeight: "600" }}>{periodLabel(periodKey)}</Text>
+          <Text style={{ color: colors.secondary, fontSize: 13, lineHeight: 19 }}>Se registrará el cierre con fecha y hora. Podrás reabrirlo desde Cierre.</Text>
+          <View style={{ flexDirection: "row", gap: 10, marginTop: 6 }}>
+            <Pressable accessibilityRole="button" disabled={busy} onPress={() => setConfirmation(null)} style={{ flex: 1, minHeight: 46, alignItems: "center", justifyContent: "center", borderRadius: 13, backgroundColor: colors.surfaceAlt }}><Text style={{ color: colors.text, fontWeight: "600" }}>Cancelar</Text></Pressable>
+            <Pressable accessibilityRole="button" disabled={busy} onPress={() => void confirmClose()} style={{ flex: 1, minHeight: 46, alignItems: "center", justifyContent: "center", borderRadius: 13, backgroundColor: colors.accent, opacity: busy ? 0.6 : 1 }}><Text style={{ color: colors.background, fontWeight: "700" }}>Sí, cerrar mes</Text></Pressable>
+          </View>
+        </View>
+      </View>
+    </Modal>
+
+    <Modal visible={confirmation === "reopen"} transparent animationType="fade" onRequestClose={() => setConfirmation(null)}>
+      <View style={{ flex: 1, justifyContent: "center", padding: 24, backgroundColor: "rgba(0,0,0,0.64)" }}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Cancelar reapertura" onPress={() => setConfirmation(null)} style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0 }} />
+        <View style={{ padding: 22, borderRadius: 22, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, gap: 12 }}>
+          <Text style={{ color: colors.text, fontSize: 19, fontWeight: "700" }}>¿Reabrir el mes?</Text>
+          <Text style={{ color: colors.accent, fontSize: 14, fontWeight: "600" }}>{periodLabel(periodKey)}</Text>
+          <Text style={{ color: colors.secondary, fontSize: 13, lineHeight: 19 }}>El mes volverá a estado abierto y la reapertura quedará registrada.</Text>
+          <View style={{ flexDirection: "row", gap: 10, marginTop: 6 }}>
+            <Pressable accessibilityRole="button" disabled={busy} onPress={() => setConfirmation(null)} style={{ flex: 1, minHeight: 46, alignItems: "center", justifyContent: "center", borderRadius: 13, backgroundColor: colors.surfaceAlt }}><Text style={{ color: colors.text, fontWeight: "600" }}>Cancelar</Text></Pressable>
+            <Pressable accessibilityRole="button" disabled={busy} onPress={() => void onReopen()} style={{ flex: 1, minHeight: 46, alignItems: "center", justifyContent: "center", borderRadius: 13, backgroundColor: colors.accent, opacity: busy ? 0.6 : 1 }}><Text style={{ color: colors.background, fontWeight: "700" }}>Sí, reabrir mes</Text></Pressable>
+          </View>
+        </View>
+      </View>
+    </Modal>
   </Screen>;
 }
