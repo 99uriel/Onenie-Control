@@ -20,14 +20,11 @@ function periodKeyForDate(date: Date) {
 
 function Label({children}:{children:string}) { return <Text style={{color:colors.muted,fontSize:11,fontWeight:"500",letterSpacing:1.5}}>{children}</Text>; }
 function Dot({color}:{color:string}) { return <View style={{width:8,height:8,borderRadius:4,backgroundColor:color}}/>; }
-function Shortcut({label,value,onPress}:{label:string;value:number | undefined;onPress:()=>void}) {
+function Shortcut({label,value,color,onPress}:{label:string;value:number | undefined;color:string;onPress:()=>void}) {
   return <Pressable accessibilityRole="button" accessibilityLabel={`${label}: ${value ?? "sin datos"}`} onPress={onPress}
-    style={({pressed})=>[card,{flex:1,minHeight:110,gap:8,justifyContent:"space-between",backgroundColor:pressed?colors.surfaceAlt:colors.surface}]}>
-    <Text style={{color:colors.secondary,fontSize:12,fontWeight:"600"}}>{label}</Text>
-    <View style={{flexDirection:"row",justifyContent:"space-between",alignItems:"center"}}>
-      <Text style={{color:colors.text,fontSize:28,fontWeight:"700"}}>{value ?? "—"}</Text>
-      <Text style={{color:colors.accent,fontSize:21}}>›</Text>
-    </View>
+    style={[card,{flex:1,minHeight:110,gap:8}]}>
+    <Label>{label.toLocaleUpperCase("es-MX")}</Label>
+    <Text style={{color,fontSize:29,fontWeight:"700"}}>{value ?? "—"}</Text>
   </Pressable>;
 }
 function AlertRow({color,children,onPress}:{color:string;children:string;onPress:()=>void}) { return <Pressable accessibilityRole="button" accessibilityLabel={children} onPress={onPress} style={{minHeight:52,flexDirection:"row",alignItems:"center",gap:10,borderTopWidth:1,borderTopColor:colors.border}}><Dot color={color}/><Text style={{color:colors.secondary,fontSize:13,flex:1}}>{children}</Text><Text style={{color:colors.muted,fontSize:20}}>›</Text></Pressable>; }
@@ -114,18 +111,15 @@ export default function Home(){
       </View>
     </View>
     <View style={{flexDirection:"row",gap:12}}>
-      <Shortcut label={pendingInvoiceFilters.registro.label} value={summary ? summary.accounting_total - summary.registered : undefined} onPress={() => openInvoices("registro")}/>
-      <Shortcut label={pendingInvoiceFilters.oc.label} value={summary?.pending_order} onPress={() => openInvoices("oc")}/>
+      <Shortcut label={pendingInvoiceFilters.registro.label} value={summary ? summary.accounting_total - summary.registered : undefined} color={colors.pending} onPress={() => openInvoices("registro")}/>
+      <Shortcut label={pendingInvoiceFilters.oc.label} value={summary?.pending_order} color={colors.pending} onPress={() => openInvoices("oc")}/>
     </View>
     <View style={{flexDirection:"row",gap:12}}>
-      <Shortcut label={pendingInvoiceFilters.pago.label} value={summary?.in_payment} onPress={() => openInvoices("pago")}/>
-      <Shortcut label="Tareas pendientes de cierre" value={closingCount} onPress={() => router.navigate({
+      <Shortcut label={pendingInvoiceFilters.pago.label} value={summary?.in_payment} color={colors.success} onPress={() => openInvoices("pago")}/>
+      <Shortcut label="Tareas pendientes de cierre" value={closingCount} color={colors.text} onPress={() => router.navigate({
         pathname: "/(tabs)/cierre", params: { periodo: selectedPeriod, pendientes: "1", acceso: String(Date.now()) },
       })}/>
     </View>
-    {summary ? <Text style={{color:colors.secondary,fontSize:12,textAlign:"center"}}>
-      {summary.paid} pagadas · {summary.with_xml} con XML
-    </Text> : null}
     {missingXml > 0 ? <View style={[card,{paddingHorizontal:12,paddingBottom:8,gap:4}]}>
       <View style={{height:34,justifyContent:"center",paddingHorizontal:8}}><Label>REQUIERE ATENCIÓN</Label></View>
       <AlertRow color={colors.pending} onPress={() => router.navigate("/(tabs)/importar")}>
