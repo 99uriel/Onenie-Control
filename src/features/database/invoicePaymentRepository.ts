@@ -5,6 +5,9 @@ import { enqueue, recordEvent } from "./invoiceWorkflowRepository";
 export const payableInvoiceSql = `i.reversed_at_utc IS NULL AND i.returned_at_utc IS NULL
   AND i.cfdi_status <> 'CANCELLED'
   AND i.administrative_status NOT IN ('CLOSED', 'CANCELLED_BY_SUPPLIER', 'CANCELLED_VERIFIED')`;
+export const invoiceReadyForPaymentSql = `${payableInvoiceSql} AND i.administrative_status IN ('REGISTERED', 'IN_PROCESS')
+  AND COALESCE(t.sent_to_payment, 0) = 0 AND COALESCE(p.paid_minor, 0) < i.total_minor`;
+export const invoicePaidSql = "i.total_minor > 0 AND COALESCE(p.paid_minor, 0) >= i.total_minor";
 
 type PaymentOverview = {
   currency: string;

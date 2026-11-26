@@ -155,3 +155,9 @@ La revisión posterior de `npm audit --omit=dev` mantuvo seis entradas de paquet
 - En una jornada ficticia de Servicio se verificaron una coincidencia, un faltante, un sobrante y una discrepancia. Android mostró el Excel en el selector de compartir. La hoja física conserva las cinco columnas habituales y la hoja de conciliación separa los resultados. También se abrió un XLS sin departamento y se verificó el aviso para captura física.
 - Pasaron TypeScript, ESLint, las seis pruebas de escritorio, las migraciones SQLite al esquema 8 y la compilación Release offline. Quedan abiertos los puntos 3 y 4.
 
+### Inicio con indicadores locales
+
+- Inicio calcula por periodo el total de facturas, el porcentaje con póliza registrada, los pendientes contables, los pendientes de enviar a pago, las liquidadas y las que tienen XML. Los indicadores de pago usan los mismos criterios que los filtros de Facturas. Las facturas devueltas y canceladas se excluyen del avance contable. El avance refleja las pólizas registradas en el seguimiento.
+- La APK de Inicio es `dist/qa-android/onenie-inicio-0.2.0-vc3-c09fdb34.apk`, versión 0.2.0, código 3. SHA-256: `c09fdb343cdce9005fe5d160f043ae658b04fb6ae668fc9221c53ace62badddc`. Compilación Release y firma verificadas.
+- Pasaron TypeScript, ESLint y las seis pruebas locales. La consulta SQLite se verificó con varios periodos, una póliza registrada, pagos, cambios de seguimiento y dos documentos XML de la misma factura. En un perfil de prueba del Motorola se comprobó el cambio entre un mes con cuatro facturas ficticias y otro con una. Al liquidar una factura ficticia y volver a Inicio, «Pagadas» pasó de 0 a 1. La actualización mantuvo la fecha de primera instalación del perfil principal.
+

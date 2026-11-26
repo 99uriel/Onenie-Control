@@ -24,6 +24,7 @@ const { compareOrderTotal, returnInvoice, savePurchaseOrder, getPurchaseOrder } 
   require("../../src/features/database/invoiceWorkflowRepository.ts");
 const { getInvoicePayments, markInvoiceSentToPayment, recordInvoicePayment, reverseInvoicePayment } =
   require("../../src/features/database/invoicePaymentRepository.ts");
+const { listHomePeriods } = require("../../src/features/database/homePeriodRepository.ts");
 const { extractOrderAmounts, parseMxnAmount } = require("../../src/features/purchase-orders/orderAmounts.ts");
 const db = new DatabaseSync(":memory:");
 const transaction = async (operation) => {
@@ -151,6 +152,32 @@ assert.equal(reopened.history.find((item) => item.payment_kind === "REVERSAL").o
 assert.equal(db.prepare("SELECT COUNT(*) AS n FROM invoice_events WHERE event_type = 'PAYMENT_REVERSED' AND payment_id IS NOT NULL").get().n, 1);
 assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
 console.log("PASS pagos: envío local, abono, liquidación, sobrepago, corrección con motivo, canceladas, rollback e historial.");
+
+for (const id of ["home-ready", "home-paid", "home-returned", "home-cancelled", "home-reversed", "home-next"]) {
+  seed.run(id, id, "MXN", 5000);
+}
+db.exec(`
+  UPDATE invoices SET management_period = '2026-09' WHERE id GLOB 'home-*';
+  UPDATE invoices SET administrative_status = 'REGISTERED' WHERE id IN ('home-ready', 'home-paid');
+  UPDATE invoices SET returned_at_utc = '2026-09-30' WHERE id = 'home-returned';
+  UPDATE invoices SET cfdi_status = 'CANCELLED' WHERE id = 'home-cancelled';
+  UPDATE invoices SET reversed_at_utc = '2026-09-30' WHERE id = 'home-reversed';
+  UPDATE invoices SET management_period = '2026-10' WHERE id = 'home-next';
+  INSERT INTO invoice_tracking (invoice_id, has_accounting_entry, updated_at_utc)
+    VALUES ('home-ready', 1, '2026-09-30');
+  INSERT INTO invoice_files (invoice_id, document_id, file_kind)
+    VALUES ('home-ready', 'one', 'XML'), ('home-ready', 'two', 'XML');
+`);
+await recordInvoicePayment(adapter, "home-paid", { date: "2024-02-29", amountMinor: 5000 });
+const expectedHome = { period: "2026-09", invoice_count: 4, accounting_total: 2, registered: 1,
+  pending_payment: 1, paid: 1, with_xml: 1 };
+const getMonth = async (month) => ({ ...(await listHomePeriods(adapter)).find((row) => row.period === month) });
+assert.deepEqual(await getMonth("2026-09"), expectedHome);
+assert.deepEqual(await getMonth("2026-10"), { ...expectedHome, period: "2026-10", invoice_count: 1,
+  accounting_total: 1, registered: 0, pending_payment: 0, paid: 0, with_xml: 0 });
+await markInvoiceSentToPayment(adapter, "home-ready");
+assert.deepEqual(await getMonth("2026-09"), { ...expectedHome, pending_payment: 0 });
+console.log("PASS Inicio: periodos, avance contable, envío, pagos, exclusiones y XML contado una vez.");
 
 db.close();
 

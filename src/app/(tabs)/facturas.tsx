@@ -6,7 +6,7 @@ import { Screen } from "../../components/Screen";
 import { Heading } from "../../components/Heading";
 import { InvoiceListSkeleton, useDelayedLoading } from "../../components/LoadingSkeleton";
 import { colors } from "../../theme/tokens";
-import { payableInvoiceSql } from "../../features/database/invoicePaymentRepository";
+import { invoicePaidSql, invoiceReadyForPaymentSql, payableInvoiceSql } from "../../features/database/invoicePaymentRepository";
 
 const segments = ["Mías", "Otras áreas", "Por clasificar"];
 const filters = ["Todas", "Para enviar a pago", "Esperando pago", "Pagadas", "Sin póliza", "Sin OC", "Sin XML", "Canceladas"];
@@ -32,10 +32,9 @@ type InvoiceRow = {
 };
 
 const filterSql: Record<string, string> = {
-  "Para enviar a pago": `${payableInvoiceSql} AND i.administrative_status IN ('REGISTERED', 'IN_PROCESS')
-    AND COALESCE(t.sent_to_payment, 0) = 0 AND COALESCE(p.paid_minor, 0) < i.total_minor`,
+  "Para enviar a pago": invoiceReadyForPaymentSql,
   "Esperando pago": `${payableInvoiceSql} AND COALESCE(t.sent_to_payment, 0) = 1 AND COALESCE(p.paid_minor, 0) < i.total_minor`,
-  Pagadas: "i.total_minor > 0 AND COALESCE(p.paid_minor, 0) >= i.total_minor",
+  Pagadas: invoicePaidSql,
   "Sin póliza": "COALESCE(t.has_accounting_entry, 0) = 0",
   "Sin OC": "COALESCE(t.purchase_order_status, 'PENDING') IN ('PENDING', 'MISSING') AND i.cfdi_status <> 'CANCELLED' AND i.administrative_status NOT IN ('CANCELLED_BY_SUPPLIER', 'CANCELLED_VERIFIED') AND NOT EXISTS (SELECT 1 FROM responsibles cash WHERE cash.id = i.responsible_id AND cash.is_cash_handling = 1)",
   "Sin XML": "NOT EXISTS (SELECT 1 FROM invoice_files f WHERE f.invoice_id = i.id AND f.file_kind = 'XML')",

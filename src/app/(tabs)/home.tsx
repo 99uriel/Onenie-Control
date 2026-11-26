@@ -5,10 +5,11 @@ import { router, useFocusEffect } from "expo-router";
 import Svg, { Circle } from "react-native-svg";
 import { Screen } from "../../components/Screen";
 import { Heading } from "../../components/Heading";
+import { emptyHomePeriod, listHomePeriods, type HomePeriod } from "../../features/database/homePeriodRepository";
 import { colors } from "../../theme/tokens";
 
 const card = { backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderRadius: 18, padding: 16 } as const;
-type LocalPeriod = { period: string; invoice_count: number };
+const ringLength = 2 * Math.PI * 44;
 
 function periodKeyForDate(date: Date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
@@ -22,13 +23,18 @@ function formatPeriod(period: string) {
 
 function Label({children}:{children:string}) { return <Text style={{color:colors.muted,fontSize:11,fontWeight:"500",letterSpacing:1.5}}>{children}</Text>; }
 function Dot({color}:{color:string}) { return <View style={{width:8,height:8,borderRadius:4,backgroundColor:color}}/>; }
-function Metric({label,value,status,color}:{label:string;value:string;status:string;color:string}) { return <View style={[card,{flex:1,minHeight:120,gap:8}]}><Label>{label}</Label><Text style={{color:colors.text,fontSize:29,fontWeight:"700"}}>{value}</Text><View style={{flexDirection:"row",alignItems:"center",gap:6}}><Dot color={color}/><Text style={{color:colors.muted,fontSize:12}}>{status}</Text></View></View>; }
+function Metric({label,value,color}:{label:string;value:number | undefined;color:string}) {
+  return <View accessible accessibilityLabel={`${label}: ${value ?? "sin datos"}`} style={[card,{flex:1,minHeight:110,gap:8}]}>
+    <Label>{label}</Label>
+    <Text style={{color,fontSize:29,fontWeight:"700"}}>{value ?? "—"}</Text>
+  </View>;
+}
 function AlertRow({color,children,onPress}:{color:string;children:string;onPress:()=>void}) { return <Pressable accessibilityRole="button" accessibilityLabel={children} onPress={onPress} style={{minHeight:52,flexDirection:"row",alignItems:"center",gap:10,borderTopWidth:1,borderTopColor:colors.border}}><Dot color={color}/><Text style={{color:colors.secondary,fontSize:13,flex:1}}>{children}</Text><Text style={{color:colors.muted,fontSize:20}}>›</Text></Pressable>; }
 
 export default function Home(){
   const db = useSQLiteContext();
   const [selectedPeriod, setSelectedPeriod] = useState(() => periodKeyForDate(new Date()));
-  const [localPeriods, setLocalPeriods] = useState<LocalPeriod[]>([]);
+  const [localPeriods, setLocalPeriods] = useState<HomePeriod[]>([]);
   const [periodPickerVisible, setPeriodPickerVisible] = useState(false);
   const [loadingPeriods, setLoadingPeriods] = useState(true);
   const [periodLoadError, setPeriodLoadError] = useState("");
@@ -39,18 +45,12 @@ export default function Home(){
     setLoadingPeriods(true);
     setPeriodLoadError("");
     try {
-      const rows = await db.getAllAsync<LocalPeriod>(
-        `SELECT management_period AS period, COUNT(*) AS invoice_count
-         FROM invoices
-         WHERE reversed_at_utc IS NULL
-         GROUP BY management_period
-         ORDER BY management_period DESC`,
-      );
+      const rows = await listHomePeriods(db);
       if (request !== periodRequest.current) return;
       const currentPeriod = periodKeyForDate(new Date());
       const options = rows.some((row) => row.period === currentPeriod)
         ? rows
-        : [{ period: currentPeriod, invoice_count: 0 }, ...rows];
+        : [emptyHomePeriod(currentPeriod), ...rows];
       setLocalPeriods(options);
       setSelectedPeriod((previous) => options.some((option) => option.period === previous) ? previous : currentPeriod);
     } catch {
@@ -65,7 +65,11 @@ export default function Home(){
     return () => { periodRequest.current++; };
   }, [loadPeriods]));
 
-  const selectedPeriodCount = localPeriods.find((period) => period.period === selectedPeriod)?.invoice_count;
+  const summary = loadingPeriods || periodLoadError ? undefined : localPeriods.find((period) => period.period === selectedPeriod);
+  const selectedPeriodCount = summary?.invoice_count;
+  const accountingPercent = summary?.accounting_total ? Math.round(100 * summary.registered / summary.accounting_total) : undefined;
+  const registeredArc = summary?.accounting_total ? ringLength * summary.registered / summary.accounting_total : 0;
+  const missingXml = summary ? summary.invoice_count - summary.with_xml : 0;
   let countLabel = "Cargando…";
   if (!loadingPeriods) {
     countLabel = periodLoadError || selectedPeriodCount === undefined
@@ -82,12 +86,36 @@ export default function Home(){
       <View style={{alignItems:"flex-end",gap:4}}><Label>FACTURAS DEL PERIODO</Label><Text style={{color:colors.secondary,fontSize:13}}>{countLabel}</Text></View>
     </View>
     <View style={[card,{flexDirection:"row",alignItems:"center",gap:18}]}>
-      <View style={{width:104,height:104,alignItems:"center",justifyContent:"center"}}><Svg width={104} height={104} viewBox="0 0 104 104"><Circle cx={52} cy={52} r={44} fill="none" stroke={colors.border} strokeWidth={9}/><Circle cx={52} cy={52} r={44} fill="none" stroke={colors.accent} strokeWidth={9} strokeLinecap="round" strokeDasharray="0 276.5" transform="rotate(-90 52 52)"/></Svg><Text style={{position:"absolute",color:colors.text,fontSize:22,fontWeight:"700"}}>—</Text></View>
-      <View style={{flex:1,gap:10}}><Label>AVANCE DEL PERIODO</Label><Text style={{color:colors.secondary,fontSize:13,lineHeight:19}}>El avance contable aún no se calcula.</Text><View style={{flexDirection:"row",alignItems:"center",gap:8}}><Dot color={colors.pending}/><Text style={{color:colors.muted,fontSize:12}}>Cierre mensual configurable</Text></View></View>
+      <View accessible accessibilityLabel={accountingPercent === undefined ? "Sin porcentaje de avance contable" : `${accountingPercent}% de avance contable`}
+        style={{width:104,height:104,alignItems:"center",justifyContent:"center"}}>
+        <Svg width={104} height={104} viewBox="0 0 104 104">
+          <Circle cx={52} cy={52} r={44} fill="none" stroke={colors.border} strokeWidth={9}/>
+          {registeredArc > 0 ? <Circle cx={52} cy={52} r={44} fill="none" stroke={colors.accent} strokeWidth={9} strokeLinecap="round"
+            strokeDasharray={[registeredArc, ringLength]} transform="rotate(-90 52 52)"/> : null}
+        </Svg>
+        <Text style={{position:"absolute",color:colors.text,fontSize:22,fontWeight:"700"}}>{accountingPercent === undefined ? "—" : `${accountingPercent}%`}</Text>
+      </View>
+      <View style={{flex:1,gap:10}}>
+        <Label>AVANCE CONTABLE</Label>
+        <Text style={{color:colors.secondary,fontSize:13,lineHeight:19}}>{summary
+          ? summary.accounting_total ? `${summary.registered} de ${summary.accounting_total} con póliza registrada` : "Sin facturas para registro contable"
+          : loadingPeriods ? "Consultando el periodo…" : "Consulta no disponible"}</Text>
+      </View>
     </View>
-    <View style={{flexDirection:"row",gap:12}}><Metric label="PENDIENTE DE REGISTRO CONTABLE" value="—" status="Sin calcular" color={colors.pending}/><Metric label="PENDIENTES PARA PROCESAR A PAGO" value="—" status="Sin calcular" color={colors.pending}/></View>
-    <View style={{flexDirection:"row",gap:12}}><Metric label="PAGADAS" value="—" status="Sin calcular" color={colors.success}/><Metric label="CON XML" value="—" status="Sin calcular" color={colors.pending}/></View>
-    <View style={[card,{paddingHorizontal:12,paddingBottom:8,gap:4}]}><View style={{height:34,justifyContent:"center",paddingHorizontal:8}}><Label>REQUIERE ATENCIÓN</Label></View><AlertRow color={colors.pending} onPress={() => router.navigate("/(tabs)/importar")}>Revisar pendientes de importación</AlertRow></View>
+    <View style={{flexDirection:"row",gap:12}}>
+      <Metric label="PENDIENTES DE REGISTRO CONTABLE" value={summary ? summary.accounting_total - summary.registered : undefined} color={colors.pending}/>
+      <Metric label="POR ENVIAR A PAGO" value={summary?.pending_payment} color={colors.pending}/>
+    </View>
+    <View style={{flexDirection:"row",gap:12}}>
+      <Metric label="PAGADAS" value={summary?.paid} color={colors.success}/>
+      <Metric label="CON XML" value={summary?.with_xml} color={colors.text}/>
+    </View>
+    {missingXml > 0 ? <View style={[card,{paddingHorizontal:12,paddingBottom:8,gap:4}]}>
+      <View style={{height:34,justifyContent:"center",paddingHorizontal:8}}><Label>REQUIERE ATENCIÓN</Label></View>
+      <AlertRow color={colors.pending} onPress={() => router.navigate("/(tabs)/importar")}>
+        {`${missingXml} ${missingXml === 1 ? "factura sin XML" : "facturas sin XML"}`}
+      </AlertRow>
+    </View> : null}
     <Text style={{color:colors.muted,fontSize:11,textAlign:"center"}}>La información se administra localmente en el dispositivo.</Text>
 
     <Modal visible={periodPickerVisible} animationType="slide" transparent onRequestClose={() => setPeriodPickerVisible(false)}>
