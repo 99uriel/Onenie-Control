@@ -1,6 +1,6 @@
 import { read, utils, write, type CellObject } from "xlsx";
 import { isValidVin, normalizeVin } from "./inventoryRepository";
-import { departments, type CapturedVehicle, type Department, type ReconciliationRow, type ReferencedVehicle } from "./physicalInventoryRepository";
+import { departments, referenceNotes, type CapturedVehicle, type Department, type ReconciliationRow, type ReferencedVehicle } from "./physicalInventoryRepository";
 
 export const inventoryFileLimit = 15 * 1024 * 1024;
 const rowLimit = 30_000;
@@ -92,8 +92,7 @@ export function readInventoryWorkbook(bytes: Uint8Array) {
 export function buildPhysicalInventoryExcel(department: Department, vehicles: CapturedVehicle[], reconciliation?: ReconciliationRow[]) {
   const data = [["MODELO", "COLOR", "PLACA", "VIN", "OBSERVACIÓN"]];
   for (const vehicle of vehicles) {
-    const referenceNote = vehicle.reference_status === "UNLISTED" ? "Sin registro en la base"
-      : vehicle.reference_status === "CONFLICT" ? "Datos distintos en la base" : "";
+    const referenceNote = referenceNotes[vehicle.reference_status];
     data.push([vehicle.model, vehicle.color, vehicle.plate, vehicle.vin, [referenceNote, vehicle.observation].filter(Boolean).join(" · ")]);
   }
   const sheet = utils.aoa_to_sheet(data);

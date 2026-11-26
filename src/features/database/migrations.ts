@@ -1,6 +1,6 @@
 import type { SQLiteDatabase } from "expo-sqlite";
 
-const SCHEMA_VERSION = 8;
+const SCHEMA_VERSION = 9;
 
 const INITIAL_SCHEMA = `
 CREATE TABLE suppliers (
@@ -642,6 +642,39 @@ export async function migrateDatabase(db: SQLiteDatabase): Promise<void> {
           CHECK (department IN ('AUTOS NUEVOS', 'SEMINUEVOS', 'HYP', 'SERVICIO'));
         CREATE INDEX reference_units_department_idx ON vehicle_reference_units(source_id, department);
         PRAGMA user_version = 8;
+      `);
+    });
+  }
+  if (currentVersion < 9) {
+    await db.withTransactionAsync(async () => {
+      await db.execAsync(`
+        ALTER TABLE physical_inventory_rounds RENAME TO physical_inventory_rounds_v8;
+        ALTER TABLE physical_inventory_captures RENAME TO physical_inventory_captures_v8;
+        CREATE TABLE physical_inventory_rounds (
+          id TEXT PRIMARY KEY NOT NULL,
+          source_id TEXT REFERENCES vehicle_reference_sources(id) ON DELETE RESTRICT,
+          department TEXT NOT NULL CHECK (department IN ('AUTOS NUEVOS', 'SEMINUEVOS', 'HYP', 'SERVICIO')),
+          started_at_utc TEXT NOT NULL
+        );
+        CREATE TABLE physical_inventory_captures (
+          round_id TEXT NOT NULL REFERENCES physical_inventory_rounds(id) ON DELETE RESTRICT,
+          vin TEXT NOT NULL,
+          model TEXT NOT NULL,
+          color TEXT NOT NULL,
+          plate TEXT NOT NULL,
+          observation TEXT NOT NULL DEFAULT '',
+          reference_status TEXT NOT NULL CHECK (reference_status IN ('FOUND', 'UNLISTED', 'CONFLICT', 'NO_REFERENCE')),
+          captured_at_utc TEXT NOT NULL,
+          PRIMARY KEY (round_id, vin)
+        );
+        INSERT INTO physical_inventory_rounds (rowid, id, source_id, department, started_at_utc)
+          SELECT rowid, id, source_id, department, started_at_utc FROM physical_inventory_rounds_v8;
+        INSERT INTO physical_inventory_captures (round_id, vin, model, color, plate, observation, reference_status, captured_at_utc)
+          SELECT round_id, vin, model, color, plate, observation, reference_status, captured_at_utc
+          FROM physical_inventory_captures_v8;
+        DROP TABLE physical_inventory_captures_v8;
+        DROP TABLE physical_inventory_rounds_v8;
+        PRAGMA user_version = 9;
       `);
     });
   }

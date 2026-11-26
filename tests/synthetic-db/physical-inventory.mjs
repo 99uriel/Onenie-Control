@@ -83,8 +83,41 @@ assert.equal(vehicles.find((item) => item.vin === conflict).conflicted, true);
 assert.equal(vehicles.find((item) => item.vin === conflict).color, "");
 assert.deepEqual(readInventoryWorkbook(xlsx.write(workbook, { bookType: "xlsx", type: "buffer" })).vehicles, vehicles);
 
+await assert.rejects(migrateDatabase({
+  ...adapter,
+  execAsync: async (sql) => {
+    if (sql.includes("RENAME TO physical_inventory_rounds_v8")) throw new Error("Banco de prueba en esquema 8");
+    await adapter.execAsync(sql);
+  },
+}), /Banco de prueba en esquema 8/);
+db.exec(`
+  INSERT INTO vehicle_reference_sources VALUES ('v8-source','base-v8.xls','2026-11-01',1,0);
+  INSERT INTO physical_inventory_rounds VALUES ('v8-round','v8-source','HYP','2026-11-01');
+  INSERT INTO physical_inventory_captures VALUES ('v8-round','SYNTH000000000019','Modelo v8','Gris','ABC123',
+    'Observación previa','UNLISTED','2026-11-01');
+`);
 await migrateDatabase(adapter);
+assert.equal(db.prepare("PRAGMA user_version").get().user_version, 9);
+assert.equal((await listPhysicalRounds(adapter)).find((item) => item.id === "v8-round").filename, "base-v8.xls");
+assert.equal((await listPhysicalCaptures(adapter, "v8-round"))[0].observation, "Observación previa");
+assert.equal((await listPhysicalCaptures(adapter, "v8-round"))[0].reference_status, "UNLISTED");
+await assert.rejects(startPhysicalRound(adapter, "fuente-inexistente", "SERVICIO"), /Selecciona una base/);
+const noBaseId = await startPhysicalRound(adapter, null, "SERVICIO");
+const noBase = (await listPhysicalRounds(adapter)).find((item) => item.id === noBaseId);
+assert.equal(noBase.source_id, null);
+assert.equal(noBase.filename, null);
+const observed = { vin: known, model: "Modelo de campo", color: "Blanco", plate: "001ABC", observation: "Sin golpes" };
+await savePhysicalCapture(adapter, noBaseId, observed);
+await assert.rejects(savePhysicalCapture(adapter, noBaseId, observed), /ya fue capturado/);
+const noBaseCaptures = await listPhysicalCaptures(adapter, noBaseId);
+assert.deepEqual(noBaseCaptures.map(({ reference_status }) => reference_status), ["NO_REFERENCE"]);
+assert.deepEqual(await reconcilePhysicalRound(adapter, noBase, noBaseCaptures), { unassigned: 0, rows: null });
+const noBaseExport = xlsx.read(buildPhysicalInventoryExcel("SERVICIO", noBaseCaptures), { type: "array" });
+assert.deepEqual(noBaseExport.SheetNames, ["SERVICIO"]);
+assert.deepEqual(xlsx.utils.sheet_to_json(noBaseExport.Sheets.SERVICIO, { header: 1 })[1],
+  ["Modelo de campo", "Blanco", "001ABC", known, "Sin base de referencia · Sin golpes"]);
 const initial = await storeVehicleReference(adapter, "muestra.xls", vehicles, invalidRows);
+assert.equal((await listPhysicalRounds(adapter)).find((item) => item.id === noBaseId).source_id, null);
 const round = await startPhysicalRound(adapter, initial.id, "SERVICIO");
 const later = await storeVehicleReference(adapter, "actualizada.xls", vehicles.map((item) => ({ ...item, color: "Negro" })), 0);
 assert.equal((await latestVehicleReference(adapter)).id, later.id);

@@ -12,16 +12,16 @@ import { Screen } from "./Screen";
 import { colors } from "../theme/tokens";
 import { isValidVin, normalizeVin } from "../features/inventory/inventoryRepository";
 import {
-  departments, latestVehicleReference, listPhysicalCaptures, listPhysicalRounds, lookupPhysicalVin, reconcilePhysicalRound,
+  departments, latestVehicleReference, listPhysicalCaptures, listPhysicalRounds, lookupPhysicalVin, reconcilePhysicalRound, referenceNotes,
   savePhysicalCapture, startPhysicalRound, storeVehicleReference,
-  type CapturedVehicle, type Department, type PhysicalRound, type VehicleInput, type VehicleReferenceSource,
+  type CapturedVehicle, type Department, type PhysicalRound, type ReferenceStatus, type VehicleInput, type VehicleReferenceSource,
 } from "../features/inventory/physicalInventoryRepository";
 import { buildPhysicalInventoryExcel, inventoryFileLimit, readInventoryWorkbook } from "../features/inventory/physicalInventoryWorkbook";
 
 const card = { padding: 16, gap: 10, backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderRadius: 16 } as const;
 const input = { padding: 12, minHeight: 44, borderColor: colors.border, borderWidth: 1, borderRadius: 10, color: colors.text } as const;
 const editableFields = [["model", "Modelo"], ["color", "Color"], ["plate", "Placa"], ["observation", "Observación"]] as const;
-type Draft = VehicleInput & { reference: "FOUND" | "UNLISTED" | "CONFLICT" };
+type Draft = VehicleInput & { reference: ReferenceStatus };
 
 function Button({ label, onPress, disabled }: { label: string; onPress: () => void; disabled?: boolean }) {
   return <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={{ minHeight: 44, justifyContent: "center", opacity: disabled ? 0.45 : 1 }}>
@@ -123,14 +123,27 @@ export function PhysicalInventory({ onDemo }: { onDemo?: () => void }) {
     }
   });
 
-  const createRound = () => void run(async () => {
-    if (!source || !department) return;
-    const id = await startPhysicalRound(db, source.id, department);
+  const createRound = (sourceId: string | null, selectedDepartment: Department) => void run(async () => {
+    const id = await startPhysicalRound(db, sourceId, selectedDepartment);
     const saved = await listPhysicalRounds(db);
     setRounds(saved);
     await applyRound(saved.find((item) => item.id === id) ?? null);
     setDepartment(null);
   });
+
+  const startRound = (sourceId: string | null) => {
+    if (!department || gate.current) return;
+    if (sourceId) {
+      createRound(sourceId, department);
+      return;
+    }
+    Alert.alert("¿Estás seguro de empezar el inventario sin base de datos?",
+      "Podrás capturar los vehículos y exportar el Excel. Esta jornada no tendrá conciliación.",
+      [
+        { text: "Cancelar", style: "cancel" },
+        { text: "Empezar sin base", onPress: () => createRound(null, department) },
+      ]);
+  };
 
   const search = (raw: string) => void run(async () => {
     if (!round) return;
@@ -139,10 +152,10 @@ export function PhysicalInventory({ onDemo }: { onDemo?: () => void }) {
     setDraft(null);
     if (!isValidVin(normalized)) throw new Error("Escribe o escanea un VIN completo de 17 caracteres.");
     if (captures.some((item) => item.vin === normalized)) throw new Error("Este VIN ya fue capturado en la jornada.");
-    const found = await lookupPhysicalVin(db, round.id, normalized);
+    const found = round.source_id ? await lookupPhysicalVin(db, round.id, normalized) : null;
     setDraft({
       vin: normalized, model: found?.model ?? "", color: found?.color ?? "", plate: found?.plate ?? "", observation: "",
-      reference: found?.conflicted ? "CONFLICT" : found ? "FOUND" : "UNLISTED",
+      reference: !round.source_id ? "NO_REFERENCE" : found?.conflicted ? "CONFLICT" : found ? "FOUND" : "UNLISTED",
     });
   });
 
@@ -191,7 +204,7 @@ export function PhysicalInventory({ onDemo }: { onDemo?: () => void }) {
     {onDemo ? <Button label="Abrir pruebas de escáner" onPress={onDemo} disabled={busy} /> : null}
     <View style={card}>
       <Text style={{ color: colors.text, fontWeight: "700" }}>Nueva jornada</Text>
-      <Text style={{ color: colors.muted }}>{source ? source.filename + " · " + source.vehicle_count + " VIN de referencia" : "Carga el Excel de referencia."}</Text>
+      <Text style={{ color: colors.muted }}>{source ? source.filename + " · " + source.vehicle_count + " VIN de referencia" : "Puedes empezar el conteo sin cargar un Excel."}</Text>
       {source && source.invalid_rows > 0 ? <Text style={{ color: colors.pending }}>{source.invalid_rows} filas omitidas por VIN incompleto o inválido.</Text> : null}
       <Button label={source ? "Actualizar base de vehículos" : "Seleccionar base de vehículos"} onPress={importBase} disabled={busy} />
       <Text style={{ color: colors.secondary }}>Departamento</Text>
@@ -202,20 +215,22 @@ export function PhysicalInventory({ onDemo }: { onDemo?: () => void }) {
           <Text style={{ color: department === item ? colors.accent : colors.text }}>{item}</Text>
         </Pressable>)}
       </View>
-      <Button label="Iniciar jornada" onPress={createRound} disabled={busy || !source || !department} />
+      <Button label="Iniciar jornada" onPress={() => startRound(source?.id ?? null)} disabled={busy || !department} />
+      {source ? <Button label="Iniciar sin base de datos" onPress={() => startRound(null)} disabled={busy || !department} /> : null}
     </View>
     {rounds.length ? <Button label="Elegir jornada guardada" onPress={() => setRoundPicker(true)} disabled={busy} /> : null}
     {round ? <>
       <View style={card}>
         <Text style={{ color: colors.text, fontWeight: "700" }}>{roundLabel(round)}</Text>
-        <Text style={{ color: colors.muted }}>{round.filename} · {captures.length} unidades capturadas</Text>
+        <Text style={{ color: colors.muted }}>{round.filename ?? referenceNotes.NO_REFERENCE} · {captures.length} unidades capturadas</Text>
         <Button label="Escanear VIN" onPress={openScanner} disabled={busy} />
         <TextInput accessibilityLabel="VIN" value={vin} onChangeText={(value) => { setVin(normalizeVin(value)); setDraft(null); }}
           placeholder="VIN completo" placeholderTextColor={colors.muted} maxLength={17} autoCapitalize="characters" autoCorrect={false} editable={!busy} style={input} />
-        <Button label="Buscar VIN en la base" onPress={() => search(vin)} disabled={busy || !vin} />
+        <Button label={round.source_id ? "Buscar VIN en la base" : "Capturar VIN"} onPress={() => search(vin)} disabled={busy || !vin} />
         {draft ? <>
           <Text style={{ color: draft.reference === "FOUND" ? colors.success : colors.pending }}>
-            {draft.reference === "UNLISTED" ? "Sin registro en la base. Captura lo que observes en el vehículo."
+            {draft.reference === "NO_REFERENCE" ? "Sin base de referencia. Captura lo que observes en el vehículo."
+              : draft.reference === "UNLISTED" ? "Sin registro en la base. Captura lo que observes en el vehículo."
               : draft.reference === "CONFLICT" ? "Hay datos distintos en la base. Completa lo que observes en el vehículo."
                 : "VIN encontrado. Confirma los datos del vehículo."}
           </Text>
@@ -240,7 +255,8 @@ export function PhysicalInventory({ onDemo }: { onDemo?: () => void }) {
             <Text key={item.vin} style={{ color: colors.muted }}>{item.status} · {item.vin} · {item.observation}</Text>)}
           <Text style={{ color: colors.muted }}>El Excel incluye el detalle de la conciliación en otra hoja.</Text>
         </> : <Text style={{ color: colors.muted }}>
-          {currentReview && !reconciliation ? "No se pudo consultar la conciliación."
+          {!round.source_id ? "Esta jornada no tiene base de referencia para conciliar."
+            : currentReview && !reconciliation ? "No se pudo consultar la conciliación."
             : reconciliation ? "Falta un Departamento válido por VIN en la base. Puedes capturar y exportar las unidades observadas."
               : "Calculando conciliación…"}
         </Text>}
@@ -249,7 +265,7 @@ export function PhysicalInventory({ onDemo }: { onDemo?: () => void }) {
         <Button label="Compartir o enviar Excel" onPress={share} disabled={busy} />
         {captures.slice(-5).reverse().map((item) => <View key={item.vin} style={{ borderTopWidth: 1, borderTopColor: colors.border, paddingTop: 8 }}>
           <Text style={{ color: colors.text }}>{item.vin}{item.model ? " · " + item.model : ""}</Text>
-          {item.reference_status !== "FOUND" ? <Text style={{ color: colors.pending }}>{item.reference_status === "UNLISTED" ? "Sin registro en la base" : "Datos distintos en la base"}</Text> : null}
+          {item.reference_status !== "FOUND" ? <Text style={{ color: colors.pending }}>{referenceNotes[item.reference_status]}</Text> : null}
         </View>)}
       </View> : null}
     </> : error ? <Text accessibilityRole="alert" style={{ color: colors.attention }}>{error}</Text> : null}

@@ -10,6 +10,7 @@
 
 - [x] **1. APK piloto local.** Actualización sin desinstalar en el Motorola, firma y datos previos verificados. Arranque en frío sin internet ni Metro. Importación mensual, ficha, OC e Inventario físico verificados con datos ficticios en un perfil aislado.
 - [x] **2. Conciliación de inventario.** Validada por departamento en PC y en el Motorola. Requiere un Excel con la columna `Departamento` y un valor válido por VIN. Las bases sin esa asignación siguen sirviendo para captura y exportación física.
+- [x] **Inventario sin base.** Se puede iniciar una jornada sin Excel tras confirmar el aviso. La captura y la exportación funcionan con la marca «Sin base de referencia».
 - [x] **5. Pagos.** Abono, liquidación, reversión con motivo, filtros y persistencia verificados en el Motorola.
 - [x] **Inicio.** Las tarjetas y el avance contable se calculan desde SQLite para el mes seleccionado. Cambio de mes y actualización de indicadores validados en el Motorola.
 - [x] **Accesos desde Inicio.** Las cuatro tarjetas del diseño anterior abren pendientes de registro, de orden de compra, en proceso de pago y tareas pendientes de cierre del mes elegido.

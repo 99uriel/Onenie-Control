@@ -183,3 +183,11 @@ La revisión posterior de `npm audit --omit=dev` mantuvo seis entradas de paquet
 - APK instalada sin desinstalar: `dist/qa-android/onenie-biometria-0.2.0-vc6-d2074648.apk`, versión 0.2.0, código 6. SHA-256: `d2074648ac185c46ebbaa346a1965c8e68f1b214c487b13cb87e3022bd00dc79`. Se verificaron la firma, la fecha de primera instalación, TypeScript, ESLint, las seis pruebas de PC y la compilación Release.
 - Al regresar al perfil principal, Inicio mostró la factura previa. El método de autenticación usado en ese perfil queda por confirmar.
 
+### Jornada de inventario sin base
+
+- Inventario permite iniciar una jornada sin cargar un Excel. Después de elegir el departamento, Onenie pide confirmar si se quiere empezar sin base. Si ya hay un Excel cargado, también se puede elegir «Iniciar sin base de datos».
+- Se conservan la captura manual y por cámara y la exportación física. El Excel sigue usando las cinco columnas habituales y agrega «Sin base de referencia» en Observación. La jornada mantiene el modo con el que se abrió y no calcula faltantes ni sobrantes sin base.
+- Se verificó la migración de SQLite del esquema 8 al 9 con una jornada y una captura existentes. Pasaron TypeScript, ESLint y las seis pruebas de escritorio.
+- En un perfil aislado del Motorola, cancelar el aviso no creó una jornada. Confirmarlo permitió guardar un VIN ficticio y Android mostró el XLSX de Servicio en su selector para compartir. La APK normal quedó instalada sin desinstalar.
+- APK local: `dist/qa-android/onenie-sin-base-0.2.0-vc7-4bd68043.apk`, versión 0.2.0, código 7. SHA-256: `4bd68043e8ac9f64f3ead9791c3b83a2447a8fa142a7c79a7ae303afc8c43dfa`. Compilación Release, firma y fecha de primera instalación verificadas.
+

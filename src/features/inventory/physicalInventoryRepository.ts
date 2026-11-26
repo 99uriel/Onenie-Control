@@ -9,9 +9,16 @@ export type ReferencedVehicle = { vin: string; model: string; color: string; pla
 export type VehicleReferenceSource = {
   id: string; filename: string; imported_at_utc: string; vehicle_count: number; invalid_rows: number;
 };
-export type PhysicalRound = { id: string; source_id: string; department: Department; started_at_utc: string; filename: string };
+export type PhysicalRound = { id: string; source_id: string | null; department: Department; started_at_utc: string; filename: string | null };
 export type VehicleInput = { vin: string; model: string; color: string; plate: string; observation: string };
-export type CapturedVehicle = VehicleInput & { reference_status: "FOUND" | "UNLISTED" | "CONFLICT"; captured_at_utc: string };
+export type ReferenceStatus = "FOUND" | "UNLISTED" | "CONFLICT" | "NO_REFERENCE";
+export type CapturedVehicle = VehicleInput & { reference_status: ReferenceStatus; captured_at_utc: string };
+export const referenceNotes = {
+  FOUND: "",
+  UNLISTED: "Sin registro en la base",
+  CONFLICT: "Datos distintos en la base",
+  NO_REFERENCE: "Sin base de referencia",
+} satisfies Record<ReferenceStatus, string>;
 export type ReconciliationStatus = "Coincide" | "Faltante" | "Sobrante" | "Discrepancia";
 export type ReconciliationRow = VehicleInput & { status: ReconciliationStatus };
 
@@ -45,15 +52,16 @@ export async function storeVehicleReference(
 
 export function listPhysicalRounds(db: SQLiteDatabase) {
   return db.getAllAsync<PhysicalRound>(
-    "SELECT r.*, s.filename FROM physical_inventory_rounds r JOIN vehicle_reference_sources s ON s.id = r.source_id ORDER BY r.rowid DESC",
+    "SELECT r.*, s.filename FROM physical_inventory_rounds r LEFT JOIN vehicle_reference_sources s ON s.id = r.source_id ORDER BY r.rowid DESC",
   );
 }
 
-export async function startPhysicalRound(db: SQLiteDatabase, sourceId: string, department: Department) {
+export async function startPhysicalRound(db: SQLiteDatabase, sourceId: string | null, department: Department) {
   const result = { id: Crypto.randomUUID(), department, source_id: sourceId, started_at_utc: new Date().toISOString() };
   const inserted = await db.runAsync(
-    "INSERT INTO physical_inventory_rounds (id, source_id, department, started_at_utc) SELECT ?, id, ?, ? FROM vehicle_reference_sources WHERE id = ?",
-    result.id, department, result.started_at_utc, sourceId,
+    `INSERT INTO physical_inventory_rounds (id, source_id, department, started_at_utc)
+     SELECT ?, ?, ?, ? WHERE ? IS NULL OR EXISTS (SELECT 1 FROM vehicle_reference_sources WHERE id = ?)`,
+    result.id, sourceId, department, result.started_at_utc, sourceId, sourceId,
   );
   if (inserted.changes !== 1) throw new Error("Selecciona una base de vehículos antes de iniciar la jornada.");
   return result.id;
@@ -67,6 +75,7 @@ export function lookupPhysicalVin(db: SQLiteDatabase, roundId: string, vin: stri
 }
 
 export async function reconcilePhysicalRound(db: SQLiteDatabase, round: PhysicalRound, captures: CapturedVehicle[]) {
+  if (round.source_id === null) return { unassigned: 0, rows: null };
   const unassigned = await db.getFirstAsync<{ count: number }>(
     "SELECT COUNT(*) AS count FROM vehicle_reference_units WHERE source_id = ? AND department IS NULL", round.source_id,
   );
@@ -107,7 +116,8 @@ export async function savePhysicalCapture(db: SQLiteDatabase, roundId: string, i
   const result = await db.runAsync(
     `INSERT INTO physical_inventory_captures (round_id, vin, model, color, plate, observation, reference_status, captured_at_utc)
      SELECT r.id, ?, ?, ?, ?, ?,
-       CASE WHEN u.vin IS NULL THEN 'UNLISTED' WHEN u.conflicted = 1 THEN 'CONFLICT' ELSE 'FOUND' END, ?
+       CASE WHEN r.source_id IS NULL THEN 'NO_REFERENCE' WHEN u.vin IS NULL THEN 'UNLISTED'
+         WHEN u.conflicted = 1 THEN 'CONFLICT' ELSE 'FOUND' END, ?
      FROM physical_inventory_rounds r LEFT JOIN vehicle_reference_units u ON u.source_id = r.source_id AND u.vin = ?
      WHERE r.id = ? ON CONFLICT(round_id, vin) DO NOTHING`,
     vin, input.model.trim(), input.color.trim(), input.plate.trim(), input.observation.trim(), new Date().toISOString(), vin, roundId,
