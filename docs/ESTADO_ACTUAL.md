@@ -169,3 +169,10 @@ La revisión posterior de `npm audit --omit=dev` mantuvo seis entradas de paquet
 - Pasaron TypeScript, ESLint y las seis pruebas de escritorio. En un perfil aislado del Motorola, los cuatro accesos conservaron diciembre como mes seleccionado. Las tres listas mostraron la factura ficticia esperada. Al completar una tarea, el contador de cierre en Inicio bajó de cuatro a tres. OneDrive y Entra ID continúan pendientes.
 - La revisión visual quedó instalada en el Motorola como `dist/qa-android/onenie-diseno-0.2.0-vc5-1a3ff626.apk`, versión 0.2.0, código 5. SHA-256: `1a3ff626a09b61b4e055150a16169cd1b13b9b3c79616f358d99993f15b616ff`. Inicio mostró la factura previa y las cuatro tarjetas en las posiciones y dimensiones del diseño anterior. Pasaron TypeScript, ESLint y la compilación Release.
 
+### Rendimiento local en PC
+
+- Se midió SQLite en memoria con 24 000 facturas ficticias en 24 meses, incluidas 6 000 con pagos confirmados. Se usaron las mismas entradas antes y después. Inicio ahora calcula el detalle del mes seleccionado y los totales pagados se consultan por factura.
+- Las medianas en PC bajaron de 156.25 a 16.53 ms en Inicio, de 63.80 a 3.14 ms en Facturas filtradas por mes y saldo, y de 49.09 a 1.00 ms en la ficha. La búsqueda de un proveedor sin coincidencias quedó cerca de 0.5 ms.
+- Para un XLSX de 2 500 filas, repetir el mismo archivo bajó de 513.64 a 8.98 ms. Se compara el hash y se consulta el lote anterior antes de leer el libro. Se conserva la comprobación transaccional para nuevas importaciones y se puede reimportar un lote revertido. La primera importación se mantuvo cerca de 2 s.
+- Los tiempos son del entorno de escritorio, no del Motorola. Pasaron TypeScript, ESLint y las seis pruebas locales. Los cambios quedan en el código para la siguiente APK. El acceso biométrico requiere validar apertura, bloqueo y recuperación en Android.
+

@@ -6,7 +6,7 @@ import { Screen } from "../../components/Screen";
 import { Heading } from "../../components/Heading";
 import { InvoiceListSkeleton, useDelayedLoading } from "../../components/LoadingSkeleton";
 import { colors } from "../../theme/tokens";
-import { invoicePaidSql, invoiceReadyForPaymentSql } from "../../features/database/invoicePaymentRepository";
+import { invoicePaidSql, invoiceReadyForPaymentSql, invoicesWithPaidMinorSql } from "../../features/database/invoicePaymentRepository";
 import { pendingInvoiceFilter, pendingInvoiceFilters, type PendingInvoiceFilter } from "../../features/database/invoicePendingFilters";
 import { periodLabel, validPeriodKey } from "../../features/database/periodLabels";
 
@@ -100,10 +100,9 @@ function InvoiceList({ shortcut }: { shortcut?: { pending: PendingInvoiceFilter;
                   i.currency, CASE WHEN i.returned_at_utc IS NOT NULL AND i.cfdi_status <> 'CANCELLED' THEN 'RETURNED' ELSE i.administrative_status END AS administrative_status, COALESCE(t.has_accounting_entry, 0) AS has_accounting_entry,
                   COALESCE(t.sent_to_payment, 0) AS sent_to_payment,
                   EXISTS (SELECT 1 FROM invoice_files f WHERE f.invoice_id = i.id AND f.file_kind = 'XML') AS has_xml,
-                  COALESCE(p.paid_minor, 0) AS paid_minor
-           FROM invoices i
+                  i.paid_minor
+           FROM ${invoicesWithPaidMinorSql} i
            LEFT JOIN invoice_tracking t ON t.invoice_id = i.id
-           LEFT JOIN invoice_payment_summary p ON p.invoice_id = i.id
            ${where}
            ORDER BY i.invoice_date DESC, i.created_at_utc DESC`,
           ...values,

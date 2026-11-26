@@ -9,6 +9,9 @@ import { addImportResult } from "./importReviewRepository";
 const MAX_EXCEL_FILE_BYTES = 15 * 1024 * 1024;
 // Los lotes previos omitían el tipo escrito como «Ingreso». Se vuelven a conciliar una vez.
 const EXCEL_READER_VERSION = 2;
+const completedExcelBatchSql = `source_type = 'EXCEL' AND source_sha256 = ?
+  AND reversed_at_utc IS NULL AND status IN ('COMPLETED', 'COMPLETED_WITH_ERRORS')
+  AND json_extract(summary_json, '$.readerVersion') = ?`;
 
 export class ExcelInputError extends Error {}
 export type ExcelImportSummary = {
@@ -33,6 +36,14 @@ async function sha256(bytes: Uint8Array) {
   const stableBytes = new Uint8Array(bytes.byteLength);
   stableBytes.set(bytes);
   return hex(new Uint8Array(await Crypto.digest(Crypto.CryptoDigestAlgorithm.SHA256, stableBytes)));
+}
+
+async function findCompletedExcelBatch(db: SQLiteDatabase, sourceHash: string): Promise<ExcelImportSummary | null> {
+  const previous = await db.getFirstAsync<{ id: string; summary_json: string }>(
+    `SELECT id, summary_json FROM import_batches WHERE ${completedExcelBatchSql}
+     ORDER BY started_at_utc, id LIMIT 1`, sourceHash, EXCEL_READER_VERSION,
+  );
+  return previous ? { ...JSON.parse(previous.summary_json), batchId: previous.id, alreadyImported: true } : null;
 }
 
 async function queueOperation(db: SQLiteDatabase, now: string, key: string, entityType: string, entityId: string, payload: unknown) {
@@ -178,14 +189,16 @@ export async function importExcelControl(db: SQLiteDatabase, asset: DocumentPick
   const bytes = await file.bytes();
   if (bytes.byteLength !== declaredSize) throw new ExcelInputError("El tamaño leído no coincide con el tamaño del archivo.");
   const sourceHash = await sha256(bytes);
-  let parsed: ReturnType<typeof parseExcelControl>;
-  try {
-    const sheet = readControlWorkbook(bytes);
-    parsed = parseExcelControl(sheet.rows, sheet.name);
-  } catch (error) {
-    throw new ExcelInputError(error instanceof Error ? error.message : "No se pudo leer la primera hoja visible del libro.");
-  }
   const current = excelWriteTail.then(async () => {
+    const previous = await findCompletedExcelBatch(db, sourceHash);
+    if (previous) return previous;
+    let parsed: ReturnType<typeof parseExcelControl>;
+    try {
+      const sheet = readControlWorkbook(bytes);
+      parsed = parseExcelControl(sheet.rows, sheet.name);
+    } catch (error) {
+      throw new ExcelInputError(error instanceof Error ? error.message : "No se pudo leer la primera hoja visible del libro.");
+    }
     let result: ExcelImportSummary;
     await db.withExclusiveTransactionAsync(async (txn) => {
       result = await reconcileExcelBatch(txn, asset, sourceHash, parsed);
@@ -208,18 +221,13 @@ async function reconcileExcelBatch(db: SQLiteDatabase, asset: DocumentPickerAsse
   const claim = await db.runAsync(
     `INSERT INTO import_batches (id, sync_id, source_type, source_name, source_sha256, started_at_utc, completed_at_utc, status, summary_json, detailed)
      SELECT ?, ?, 'EXCEL', ?, ?, ?, NULL, 'IN_PROGRESS', '{}', 1
-     WHERE NOT EXISTS (SELECT 1 FROM import_batches WHERE source_type = 'EXCEL' AND source_sha256 = ?
-                       AND reversed_at_utc IS NULL AND status IN ('COMPLETED', 'COMPLETED_WITH_ERRORS') AND json_extract(summary_json, '$.readerVersion') = ?)`,
+     WHERE NOT EXISTS (SELECT 1 FROM import_batches WHERE ${completedExcelBatchSql})`,
     batchId, uuid(), asset.name.slice(0, 255), sourceHash, now, sourceHash, EXCEL_READER_VERSION,
   );
   if (claim.changes === 0) {
-    const previous = await db.getFirstAsync<{ id: string; summary_json: string }>(
-      `SELECT id, summary_json FROM import_batches WHERE source_type = 'EXCEL' AND source_sha256 = ?
-       AND reversed_at_utc IS NULL AND status IN ('COMPLETED', 'COMPLETED_WITH_ERRORS') AND json_extract(summary_json, '$.readerVersion') = ?
-       ORDER BY started_at_utc, id LIMIT 1`, sourceHash, EXCEL_READER_VERSION,
-    );
+    const previous = await findCompletedExcelBatch(db, sourceHash);
     if (!previous) throw new Error("No se encontró el resultado de la importación anterior.");
-    return { ...JSON.parse(previous.summary_json), batchId: previous.id, alreadyImported: true };
+    return previous;
   }
 
   for (const row of parsed.rows) {

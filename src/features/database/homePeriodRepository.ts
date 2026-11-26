@@ -1,10 +1,13 @@
 import type { SQLiteDatabase } from "expo-sqlite";
-import { invoicePaidSql } from "./invoicePaymentRepository";
+import { invoicePaidSql, invoicesWithPaidMinorSql } from "./invoicePaymentRepository";
 import { activeForAccountingSql, pendingInvoiceFilters } from "./invoicePendingFilters";
 
-export type HomePeriod = {
+export type HomePeriodOption = {
   period: string;
   invoice_count: number;
+};
+
+export type HomePeriod = HomePeriodOption & {
   accounting_total: number;
   registered: number;
   pending_order: number;
@@ -18,8 +21,16 @@ export function emptyHomePeriod(period: string): HomePeriod {
 }
 
 export function listHomePeriods(db: SQLiteDatabase) {
-  return db.getAllAsync<HomePeriod>(`
-    SELECT i.management_period AS period,
+  return db.getAllAsync<HomePeriodOption>(`
+    SELECT management_period AS period, COUNT(*) AS invoice_count
+    FROM invoices WHERE reversed_at_utc IS NULL
+    GROUP BY management_period ORDER BY management_period DESC
+  `);
+}
+
+export async function getHomePeriod(db: SQLiteDatabase, period: string) {
+  const data = await db.getFirstAsync<Omit<HomePeriod, "period">>(`
+    SELECT
       COUNT(*) AS invoice_count,
       COUNT(CASE WHEN ${activeForAccountingSql} THEN 1 END) AS accounting_total,
       COUNT(CASE WHEN ${activeForAccountingSql} AND t.has_accounting_entry = 1 THEN 1 END) AS registered,
@@ -29,11 +40,9 @@ export function listHomePeriods(db: SQLiteDatabase) {
       COUNT(CASE WHEN EXISTS (
         SELECT 1 FROM invoice_files f WHERE f.invoice_id = i.id AND f.file_kind = 'XML'
       ) THEN 1 END) AS with_xml
-    FROM invoices i
+    FROM ${invoicesWithPaidMinorSql} i
     LEFT JOIN invoice_tracking t ON t.invoice_id = i.id
-    LEFT JOIN invoice_payment_summary p ON p.invoice_id = i.id
-    WHERE i.reversed_at_utc IS NULL
-    GROUP BY i.management_period
-    ORDER BY i.management_period DESC
-  `);
+    WHERE i.reversed_at_utc IS NULL AND i.management_period = ?
+  `, period);
+  return data ? { period, ...data } : emptyHomePeriod(period);
 }

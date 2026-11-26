@@ -6,8 +6,19 @@ export const payableInvoiceSql = `i.reversed_at_utc IS NULL AND i.returned_at_ut
   AND i.cfdi_status <> 'CANCELLED'
   AND i.administrative_status NOT IN ('CLOSED', 'CANCELLED_BY_SUPPLIER', 'CANCELLED_VERIFIED')`;
 export const invoiceReadyForPaymentSql = `${payableInvoiceSql} AND i.administrative_status IN ('REGISTERED', 'IN_PROCESS')
-  AND COALESCE(t.sent_to_payment, 0) = 0 AND COALESCE(p.paid_minor, 0) < i.total_minor`;
-export const invoicePaidSql = "i.total_minor > 0 AND COALESCE(p.paid_minor, 0) >= i.total_minor";
+  AND COALESCE(t.sent_to_payment, 0) = 0 AND i.paid_minor < i.total_minor`;
+export const invoicePaidSql = "i.total_minor > 0 AND i.paid_minor >= i.total_minor";
+
+export function paidMinorForInvoiceSql(invoiceId: "i.id" | "source.id") {
+  return `COALESCE((
+    SELECT SUM(a.amount_minor) FROM payment_allocations a JOIN payments p ON p.id = a.payment_id
+    WHERE a.invoice_id = ${invoiceId} AND a.is_confirmed = 1 AND p.confirmation_status = 'CONFIRMED'
+  ), 0)`;
+}
+
+export const invoicesWithPaidMinorSql = `(
+  SELECT source.*, ${paidMinorForInvoiceSql("source.id")} AS paid_minor FROM invoices source
+)`;
 
 type PaymentOverview = {
   currency: string;
@@ -20,9 +31,9 @@ type PaymentOverview = {
 
 function getOverview(db: SQLiteDatabase, invoiceId: string) {
   return db.getFirstAsync<PaymentOverview>(
-    `SELECT i.currency, i.total_minor, COALESCE(s.paid_minor, 0) AS paid_minor,
+    `SELECT i.currency, i.total_minor, ${paidMinorForInvoiceSql("i.id")} AS paid_minor,
             (${payableInvoiceSql}) AS can_pay, t.payment_sent_date, COALESCE(t.sent_to_payment, 0) AS sent_to_payment
-     FROM invoices i LEFT JOIN invoice_payment_summary s ON s.invoice_id = i.id
+     FROM invoices i
      LEFT JOIN invoice_tracking t ON t.invoice_id = i.id
      WHERE i.id = ? AND i.reversed_at_utc IS NULL`, invoiceId,
   );

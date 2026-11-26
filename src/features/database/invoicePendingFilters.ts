@@ -15,7 +15,7 @@ export const pendingInvoiceFilters = {
   },
   pago: {
     label: "En proceso de pago",
-    sql: `${payableInvoiceSql} AND COALESCE(t.sent_to_payment, 0) = 1 AND COALESCE(p.paid_minor, 0) < i.total_minor`,
+    sql: `${payableInvoiceSql} AND COALESCE(t.sent_to_payment, 0) = 1 AND i.paid_minor < i.total_minor`,
   },
 } as const;
 

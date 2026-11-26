@@ -6,7 +6,7 @@ import Svg, { Circle } from "react-native-svg";
 import { Screen } from "../../components/Screen";
 import { Heading } from "../../components/Heading";
 import { countPendingClosingChecks } from "../../features/database/closingRepository";
-import { emptyHomePeriod, listHomePeriods, type HomePeriod } from "../../features/database/homePeriodRepository";
+import { getHomePeriod, listHomePeriods, type HomePeriod, type HomePeriodOption } from "../../features/database/homePeriodRepository";
 import { pendingInvoiceFilters, type PendingInvoiceFilter } from "../../features/database/invoicePendingFilters";
 import { periodLabel } from "../../features/database/periodLabels";
 import { colors } from "../../theme/tokens";
@@ -32,7 +32,8 @@ function AlertRow({color,children,onPress}:{color:string;children:string;onPress
 export default function Home(){
   const db = useSQLiteContext();
   const [selectedPeriod, setSelectedPeriod] = useState(() => periodKeyForDate(new Date()));
-  const [localPeriods, setLocalPeriods] = useState<HomePeriod[]>([]);
+  const [localPeriods, setLocalPeriods] = useState<HomePeriodOption[]>([]);
+  const [loadedSummary, setLoadedSummary] = useState<HomePeriod>();
   const [periodPickerVisible, setPeriodPickerVisible] = useState(false);
   const [loadingPeriods, setLoadingPeriods] = useState(true);
   const [periodLoadError, setPeriodLoadError] = useState("");
@@ -44,16 +45,18 @@ export default function Home(){
     setLoadingPeriods(true);
     setPeriodLoadError("");
     try {
-      const [rows, pending] = await Promise.all([
+      const [rows, summary, pending] = await Promise.all([
         listHomePeriods(db),
+        getHomePeriod(db, selectedPeriod),
         countPendingClosingChecks(db, selectedPeriod).catch(() => undefined),
       ]);
       if (request !== periodRequest.current) return;
       const currentPeriod = periodKeyForDate(new Date());
       const options = rows.some((row) => row.period === currentPeriod)
         ? rows
-        : [emptyHomePeriod(currentPeriod), ...rows];
+        : [{ period: currentPeriod, invoice_count: 0 }, ...rows];
       setLocalPeriods(options);
+      setLoadedSummary(summary);
       setClosingSummary({ period: selectedPeriod, pending });
       setSelectedPeriod((previous) => options.some((option) => option.period === previous) ? previous : currentPeriod);
     } catch {
@@ -68,7 +71,7 @@ export default function Home(){
     return () => { periodRequest.current++; };
   }, [loadPeriods]));
 
-  const summary = loadingPeriods || periodLoadError ? undefined : localPeriods.find((period) => period.period === selectedPeriod);
+  const summary = !loadingPeriods && !periodLoadError && loadedSummary?.period === selectedPeriod ? loadedSummary : undefined;
   const selectedPeriodCount = summary?.invoice_count;
   const accountingPercent = summary?.accounting_total ? Math.round(100 * summary.registered / summary.accounting_total) : undefined;
   const registeredArc = summary?.accounting_total ? ringLength * summary.registered / summary.accounting_total : 0;
