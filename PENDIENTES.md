@@ -5,6 +5,7 @@
 3. **Dependencias de Expo SDK 57.** La auditoría de producción mantiene tres avisos transitivos. Reanudar cuando SDK 57 admita `decode-uri-component` 0.5.1 y `minimatch` 11.0.1 o correcciones posteriores.
 4. **OneDrive y Entra ID.** Integración pausada. Al retomarla, validar el inicio de sesión propio de Onenie y las operaciones de Graph con datos sintéticos, incluido el respaldo verificable.
 6. **Acceso biométrico local.** Implementado e instalado. Validados en un perfil aislado el PIN de Android, la cancelación y el bloqueo al regresar después de 30 segundos. Falta confirmar la autenticación con huella o rostro en el perfil principal.
+7. **Cierre de jornada de inventario.** Agregar el botón «Cerrar jornada» al inventario físico normal. Validar que, tras confirmar el cierre, se conserven las capturas, se impidan nuevas capturas y siga disponible la exportación a Excel.
 
 ## Cerrados para el piloto local
 
