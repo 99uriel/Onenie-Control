@@ -174,5 +174,12 @@ La revisión posterior de `npm audit --omit=dev` mantuvo seis entradas de paquet
 - Se midió SQLite en memoria con 24 000 facturas ficticias en 24 meses, incluidas 6 000 con pagos confirmados. Se usaron las mismas entradas antes y después. Inicio ahora calcula el detalle del mes seleccionado y los totales pagados se consultan por factura.
 - Las medianas en PC bajaron de 156.25 a 16.53 ms en Inicio, de 63.80 a 3.14 ms en Facturas filtradas por mes y saldo, y de 49.09 a 1.00 ms en la ficha. La búsqueda de un proveedor sin coincidencias quedó cerca de 0.5 ms.
 - Para un XLSX de 2 500 filas, repetir el mismo archivo bajó de 513.64 a 8.98 ms. Se compara el hash y se consulta el lote anterior antes de leer el libro. Se conserva la comprobación transaccional para nuevas importaciones y se puede reimportar un lote revertido. La primera importación se mantuvo cerca de 2 s.
-- Los tiempos son del entorno de escritorio, no del Motorola. Pasaron TypeScript, ESLint y las seis pruebas locales. Los cambios quedan en el código para la siguiente APK. El acceso biométrico requiere validar apertura, bloqueo y recuperación en Android.
+- Los tiempos son del entorno de escritorio, no del Motorola. Pasaron TypeScript, ESLint y las seis pruebas locales. Los cambios forman parte de la APK de acceso local.
+
+### Acceso local en Android
+
+- La APK normal usa el aviso de autenticación de Android al abrir Onenie y al volver después de 30 segundos o más en segundo plano. Admite la huella o el rostro si el sistema los ofrece, con el PIN, patrón o contraseña del dispositivo como alternativa. Onenie no guarda datos biométricos ni credenciales.
+- Se verificaron en un perfil aislado del Motorola la falta de bloqueo de pantalla, la cancelación, el desbloqueo con PIN, el regreso antes de 30 segundos, el bloqueo después de 30 segundos y el bloqueo de una apertura directa de Facturas. Los datos y credenciales del perfil de prueba eran temporales.
+- APK instalada sin desinstalar: `dist/qa-android/onenie-biometria-0.2.0-vc6-d2074648.apk`, versión 0.2.0, código 6. SHA-256: `d2074648ac185c46ebbaa346a1965c8e68f1b214c487b13cb87e3022bd00dc79`. Se verificaron la firma, la fecha de primera instalación, TypeScript, ESLint, las seis pruebas de PC y la compilación Release.
+- Al regresar al perfil principal, Inicio mostró la factura previa. El método de autenticación usado en ese perfil queda por confirmar.
 

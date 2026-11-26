@@ -6,6 +6,7 @@ import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import { useFonts, Montserrat_300Light, Montserrat_500Medium, Montserrat_600SemiBold, Montserrat_700Bold } from "@expo-google-fonts/montserrat";
 import { migrateDatabase } from "../features/database/migrations";
+import { LocalAppLock } from "../components/LocalAppLock";
 import { colors } from "../theme/tokens";
 
 void SplashScreen.preventAutoHideAsync();
@@ -21,7 +22,7 @@ export default function RootLayout() {
   const syntheticTest = Constants.expoConfig?.extra?.onenieSyntheticTest === true;
   const databaseName = syntheticTest ? "onenie-control-synthetic-test.db" : "onenie-control.db";
 
-  return <SQLiteProvider databaseName={databaseName} onInit={initializeDatabase}>
+  const content = <SQLiteProvider databaseName={databaseName} onInit={initializeDatabase}>
     <StatusBar style="light" />
     <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background } }}>
       <Stack.Screen name="index" options={{ animation: "none" }} />
@@ -31,4 +32,5 @@ export default function RootLayout() {
       <Stack.Screen name="invoice/[id]" options={{ presentation: "card" }} />
     </Stack>
   </SQLiteProvider>;
+  return syntheticTest ? content : <LocalAppLock>{content}</LocalAppLock>;
 }
