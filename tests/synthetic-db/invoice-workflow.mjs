@@ -25,6 +25,10 @@ const { compareOrderTotal, returnInvoice, savePurchaseOrder, getPurchaseOrder } 
 const { getInvoicePayments, markInvoiceSentToPayment, recordInvoicePayment, reverseInvoicePayment } =
   require("../../src/features/database/invoicePaymentRepository.ts");
 const { listHomePeriods } = require("../../src/features/database/homePeriodRepository.ts");
+const { pendingInvoiceFilters } = require("../../src/features/database/invoicePendingFilters.ts");
+const { validPeriodKey } = require("../../src/features/database/periodLabels.ts");
+const { countPendingClosingChecks, ensureClosingChecklist, getClosingChecklist, setClosingCheckCompleted } =
+  require("../../src/features/database/closingRepository.ts");
 const { extractOrderAmounts, parseMxnAmount } = require("../../src/features/purchase-orders/orderAmounts.ts");
 const db = new DatabaseSync(":memory:");
 const transaction = async (operation) => {
@@ -170,14 +174,38 @@ db.exec(`
 `);
 await recordInvoicePayment(adapter, "home-paid", { date: "2024-02-29", amountMinor: 5000 });
 const expectedHome = { period: "2026-09", invoice_count: 4, accounting_total: 2, registered: 1,
-  pending_payment: 1, paid: 1, with_xml: 1 };
+  pending_order: 2, in_payment: 0, paid: 1, with_xml: 1 };
 const getMonth = async (month) => ({ ...(await listHomePeriods(adapter)).find((row) => row.period === month) });
 assert.deepEqual(await getMonth("2026-09"), expectedHome);
 assert.deepEqual(await getMonth("2026-10"), { ...expectedHome, period: "2026-10", invoice_count: 1,
-  accounting_total: 1, registered: 0, pending_payment: 0, paid: 0, with_xml: 0 });
+  accounting_total: 1, registered: 0, pending_order: 1, in_payment: 0, paid: 0, with_xml: 0 });
 await markInvoiceSentToPayment(adapter, "home-ready");
-assert.deepEqual(await getMonth("2026-09"), { ...expectedHome, pending_payment: 0 });
-console.log("PASS Inicio: periodos, avance contable, envío, pagos, exclusiones y XML contado una vez.");
+assert.deepEqual(await getMonth("2026-09"), { ...expectedHome, in_payment: 1 });
+db.exec("UPDATE invoice_tracking SET purchase_order_status = 'FOUND' WHERE invoice_id = 'home-ready'");
+assert.deepEqual(await getMonth("2026-09"), { ...expectedHome, pending_order: 1, in_payment: 1 });
+const idsForShortcut = (shortcut, period) => db.prepare(`
+  SELECT i.id FROM invoices i LEFT JOIN invoice_tracking t ON t.invoice_id = i.id
+  LEFT JOIN invoice_payment_summary p ON p.invoice_id = i.id
+  WHERE i.reversed_at_utc IS NULL AND i.management_period = ? AND (${pendingInvoiceFilters[shortcut].sql}) ORDER BY i.id
+`).all(period).map((row) => row.id);
+assert.deepEqual(idsForShortcut("registro", "2026-09"), ["home-paid"]);
+assert.deepEqual(idsForShortcut("oc", "2026-09"), ["home-paid"]);
+assert.deepEqual(idsForShortcut("pago", "2026-09"), ["home-ready"]);
+assert.deepEqual(idsForShortcut("pago", "2026-10"), []);
+assert.equal(validPeriodKey("2026-09"), "2026-09");
+assert.equal(validPeriodKey("2026-13"), undefined);
+assert.equal(validPeriodKey(["2026-09"]), undefined);
+const closingMonth = "2030-01";
+const pendingCount = await countPendingClosingChecks(adapter, closingMonth);
+assert.ok(pendingCount > 0);
+assert.equal(db.prepare("SELECT COUNT(*) AS n FROM periods WHERE period_key = ?").get(closingMonth).n, 0);
+await ensureClosingChecklist(adapter, closingMonth);
+const closingChecks = await getClosingChecklist(adapter, closingMonth);
+assert.equal(closingChecks.length, pendingCount);
+await setClosingCheckCompleted(adapter, closingChecks[0], true);
+assert.equal(await countPendingClosingChecks(adapter, closingMonth), pendingCount - 1);
+assert.equal(await countPendingClosingChecks(adapter, "2030-02"), pendingCount);
+console.log("PASS Inicio: periodos, avance, OC, pagos en proceso, XML sin duplicar y tareas de cierre sin escrituras al consultar.");
 
 db.close();
 

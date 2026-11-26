@@ -128,6 +128,16 @@ export async function getClosingChecklist(db: SQLiteDatabase, periodKey: string)
   );
 }
 
+export async function countPendingClosingChecks(db: SQLiteDatabase, periodKey: string) {
+  const result = await db.getFirstAsync<{ count: number }>(
+    `SELECT COUNT(*) AS count FROM check_definitions cd
+     LEFT JOIN closing_checks cc ON cc.definition_id = cd.id AND cc.period_key = ?
+     WHERE cd.scope = 'CLOSING' AND cd.is_active = 1 AND COALESCE(cc.is_completed, 0) = 0`,
+    periodKey,
+  );
+  return result?.count ?? 0;
+}
+
 export async function isPeriodClosed(db: SQLiteDatabase, periodKey: string): Promise<boolean> {
   const row = await db.getFirstAsync<{ status: string }>(
     "SELECT status FROM period_closures WHERE period_key = ?",

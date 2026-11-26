@@ -161,3 +161,10 @@ La revisión posterior de `npm audit --omit=dev` mantuvo seis entradas de paquet
 - La APK de Inicio es `dist/qa-android/onenie-inicio-0.2.0-vc3-c09fdb34.apk`, versión 0.2.0, código 3. SHA-256: `c09fdb343cdce9005fe5d160f043ae658b04fb6ae668fc9221c53ace62badddc`. Compilación Release y firma verificadas.
 - Pasaron TypeScript, ESLint y las seis pruebas locales. La consulta SQLite se verificó con varios periodos, una póliza registrada, pagos, cambios de seguimiento y dos documentos XML de la misma factura. En un perfil de prueba del Motorola se comprobó el cambio entre un mes con cuatro facturas ficticias y otro con una. Al liquidar una factura ficticia y volver a Inicio, «Pagadas» pasó de 0 a 1. La actualización mantuvo la fecha de primera instalación del perfil principal.
 
+### Accesos desde Inicio
+
+- Las cuatro tarjetas abren los pendientes del mes seleccionado. Los tres accesos a Facturas abarcan todas las áreas y usan el mismo criterio que su contador. «En proceso de pago» muestra facturas enviadas a pago con saldo pendiente. El acceso a Cierre muestra solo tareas sin completar y permite volver a ver la lista completa.
+- Inicio conserva los totales de facturas pagadas y con XML debajo de los accesos. La consulta del contador de cierre es de solo lectura.
+- APK local: `dist/qa-android/onenie-atajos-0.2.0-vc4-55298608.apk`, versión 0.2.0, código 4. SHA-256: `55298608f83fa8f56771e70d6f928b3ed3d967cfbf0df17157be52d52b71552a`. Se verificaron la firma, la compilación Release y la actualización sin desinstalar.
+- Pasaron TypeScript, ESLint y las seis pruebas de escritorio. En un perfil aislado del Motorola, los cuatro accesos conservaron diciembre como mes seleccionado. Las tres listas mostraron la factura ficticia esperada. Al completar una tarea, el contador de cierre en Inicio bajó de cuatro a tres. OneDrive y Entra ID continúan pendientes.
+

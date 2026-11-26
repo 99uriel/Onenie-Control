@@ -1,12 +1,14 @@
 import { useCallback, useState } from "react";
 import { ActivityIndicator, Modal, Pressable, ScrollView, Text, TextInput, View } from "react-native";
-import { router, useFocusEffect } from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useSQLiteContext } from "expo-sqlite";
 import { Screen } from "../../components/Screen";
 import { Heading } from "../../components/Heading";
 import { InvoiceListSkeleton, useDelayedLoading } from "../../components/LoadingSkeleton";
 import { colors } from "../../theme/tokens";
-import { invoicePaidSql, invoiceReadyForPaymentSql, payableInvoiceSql } from "../../features/database/invoicePaymentRepository";
+import { invoicePaidSql, invoiceReadyForPaymentSql } from "../../features/database/invoicePaymentRepository";
+import { pendingInvoiceFilter, pendingInvoiceFilters, type PendingInvoiceFilter } from "../../features/database/invoicePendingFilters";
+import { periodLabel, validPeriodKey } from "../../features/database/periodLabels";
 
 const segments = ["Mías", "Otras áreas", "Por clasificar"];
 const filters = ["Todas", "Para enviar a pago", "Esperando pago", "Pagadas", "Sin póliza", "Sin OC", "Sin XML", "Canceladas"];
@@ -33,10 +35,10 @@ type InvoiceRow = {
 
 const filterSql: Record<string, string> = {
   "Para enviar a pago": invoiceReadyForPaymentSql,
-  "Esperando pago": `${payableInvoiceSql} AND COALESCE(t.sent_to_payment, 0) = 1 AND COALESCE(p.paid_minor, 0) < i.total_minor`,
+  "Esperando pago": pendingInvoiceFilters.pago.sql,
   Pagadas: invoicePaidSql,
   "Sin póliza": "COALESCE(t.has_accounting_entry, 0) = 0",
-  "Sin OC": "COALESCE(t.purchase_order_status, 'PENDING') IN ('PENDING', 'MISSING') AND i.cfdi_status <> 'CANCELLED' AND i.administrative_status NOT IN ('CANCELLED_BY_SUPPLIER', 'CANCELLED_VERIFIED') AND NOT EXISTS (SELECT 1 FROM responsibles cash WHERE cash.id = i.responsible_id AND cash.is_cash_handling = 1)",
+  "Sin OC": pendingInvoiceFilters.oc.sql,
   "Sin XML": "NOT EXISTS (SELECT 1 FROM invoice_files f WHERE f.invoice_id = i.id AND f.file_kind = 'XML')",
   Canceladas: "i.cfdi_status = 'CANCELLED' OR i.administrative_status IN ('CANCELLED_BY_SUPPLIER', 'CANCELLED_VERIFIED')",
 };
@@ -51,7 +53,17 @@ function statusLabel(status: string) {
 }
 
 export default function Facturas() {
+  const params = useLocalSearchParams<{ pendiente?: string; periodo?: string; acceso?: string }>();
+  const pending = pendingInvoiceFilter(params.pendiente);
+  const period = validPeriodKey(params.periodo);
+  const shortcut = pending && period ? { pending, period } : undefined;
+  return <InvoiceList key={shortcut ? `${pending}:${period}:${params.acceso ?? ""}` : "general"} shortcut={shortcut} />;
+}
+
+function InvoiceList({ shortcut }: { shortcut?: { pending: PendingInvoiceFilter; period: string } }) {
   const db = useSQLiteContext();
+  const pending = shortcut?.pending;
+  const period = shortcut?.period;
   const [segment, setSegment] = useState("Mías");
   const [filter, setFilter] = useState("Todas");
   const [search, setSearch] = useState("");
@@ -69,8 +81,13 @@ export default function Facturas() {
       try {
         const conditions = ["i.reversed_at_utc IS NULL"];
         const values: (string | number)[] = [];
-        conditions.push(`(${segmentSql[segment]})`);
-        if (filter !== "Todas") conditions.push(`(${filterSql[filter]})`);
+        if (pending && period) {
+          conditions.push("i.management_period = ?", `(${pendingInvoiceFilters[pending].sql})`);
+          values.push(period);
+        } else {
+          conditions.push(`(${segmentSql[segment]})`);
+          if (filter !== "Todas") conditions.push(`(${filterSql[filter]})`);
+        }
         const term = search.trim();
         if (term) {
           conditions.push("(i.issuer_name_normalized LIKE ? OR i.issuer_rfc LIKE ? OR i.uuid LIKE ? OR COALESCE(i.folio, '') LIKE ? OR EXISTS (SELECT 1 FROM invoice_concepts c WHERE c.invoice_id = i.id AND c.description_normalized LIKE ?))");
@@ -100,20 +117,26 @@ export default function Facturas() {
     };
     void load();
     return () => { active = false; };
-  }, [db, filter, search, segment]));
+  }, [db, filter, pending, period, search, segment]));
 
   return <Screen>
     <Heading title="Facturas" />
-    <View style={{ flexDirection: "row", padding: 4, borderRadius: 14, backgroundColor: colors.surface, gap: 4 }}>
+    {pending && period ? <View style={{ padding: 12, gap: 4, borderRadius: 14, backgroundColor: colors.surface }}>
+      <Text style={{ color: colors.text, fontWeight: "600" }}>{pendingInvoiceFilters[pending].label}</Text>
+      <Text style={{ color: colors.muted }}>{periodLabel(period)} · Todas las áreas</Text>
+      <Pressable accessibilityRole="button" onPress={() => router.setParams({ pendiente: "", periodo: "" })} style={{ minHeight: 44, justifyContent: "center" }}>
+        <Text style={{ color: colors.accent }}>Volver a la lista general</Text>
+      </Pressable>
+    </View> : <View style={{ flexDirection: "row", padding: 4, borderRadius: 14, backgroundColor: colors.surface, gap: 4 }}>
       {segments.map((item) => <Pressable key={item} onPress={() => setSegment(item)} style={{ flex: 1, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 11, backgroundColor: segment === item ? colors.surfaceAlt : "transparent" }}><Text style={{ color: segment === item ? colors.accent : colors.muted, fontSize: 12, fontWeight: segment === item ? "600" : "500" }}>{item}</Text></Pressable>)}
-    </View>
-    <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}><View style={{ flex: 1, height: 48, paddingHorizontal: 14, borderRadius: 16, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, flexDirection: "row", alignItems: "center", gap: 8 }}><Text style={{ color: colors.muted, fontSize: 18 }}>⌕</Text><TextInput value={search} onChangeText={setSearch} placeholder="Buscar proveedor, concepto, UUID…" placeholderTextColor={colors.muted} style={{ flex: 1, color: colors.text, fontSize: 13 }} /></View><Pressable accessibilityRole="button" accessibilityLabel="Filtros" onPress={() => setFiltersVisible(true)} style={{ width: 48, height: 48, alignItems: "center", justifyContent: "center", borderRadius: 14, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border }}><Text style={{ color: colors.secondary, fontSize: 20 }}>☷</Text></Pressable></View>
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>{filters.map((item) => <Pressable key={item} accessibilityRole="button" accessibilityState={{ selected: filter === item }} onPress={() => setFilter(item)} style={{ minHeight: 44, paddingHorizontal: 14, justifyContent: "center", borderRadius: 22, borderWidth: 1, borderColor: filter === item ? colors.accent : colors.border, backgroundColor: filter === item ? colors.surfaceAlt : colors.surface }}><Text style={{ color: filter === item ? colors.accent : colors.secondary, fontSize: 12 }}>{item}</Text></Pressable>)}</ScrollView>
+    </View>}
+    <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}><View style={{ flex: 1, height: 48, paddingHorizontal: 14, borderRadius: 16, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, flexDirection: "row", alignItems: "center", gap: 8 }}><Text style={{ color: colors.muted, fontSize: 18 }}>⌕</Text><TextInput value={search} onChangeText={setSearch} placeholder="Buscar proveedor, concepto, UUID…" placeholderTextColor={colors.muted} style={{ flex: 1, color: colors.text, fontSize: 13 }} /></View>{!shortcut ? <Pressable accessibilityRole="button" accessibilityLabel="Filtros" onPress={() => setFiltersVisible(true)} style={{ width: 48, height: 48, alignItems: "center", justifyContent: "center", borderRadius: 14, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border }}><Text style={{ color: colors.secondary, fontSize: 20 }}>☷</Text></Pressable> : null}</View>
+    {!shortcut ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>{filters.map((item) => <Pressable key={item} accessibilityRole="button" accessibilityState={{ selected: filter === item }} onPress={() => setFilter(item)} style={{ minHeight: 44, paddingHorizontal: 14, justifyContent: "center", borderRadius: 22, borderWidth: 1, borderColor: filter === item ? colors.accent : colors.border, backgroundColor: filter === item ? colors.surfaceAlt : colors.surface }}><Text style={{ color: filter === item ? colors.accent : colors.secondary, fontSize: 12 }}>{item}</Text></Pressable>)}</ScrollView> : null}
     <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingVertical: 4 }}><Text style={{ color: colors.secondary, fontSize: 13 }}>{rows.length} {rows.length === 1 ? "factura" : "facturas"} locales</Text><Text style={{ color: colors.muted, fontSize: 12 }}>Periodo y datos locales</Text></View>
     {loading && showLoadingSkeleton && rows.length === 0 ? <InvoiceListSkeleton /> : null}
     {loading && rows.length > 0 ? <ActivityIndicator color={colors.accent} /> : null}
     {loadError ? <Text accessibilityRole="alert" style={{ color: colors.pending, fontSize: 13 }}>{loadError}</Text> : null}
-    {!loading && !loadError && rows.length === 0 ? <View style={{ minHeight: 190, borderRadius: 18, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, alignItems: "center", justifyContent: "center", padding: 22, gap: 10 }}><Text style={{ fontSize: 24, color: colors.muted }}>▤</Text><Text style={{ color: colors.text, fontSize: 15, fontWeight: "600" }}>{filter === "Sin OC" ? "No hay facturas sin OC" : "Sin coincidencias locales"}</Text><Text style={{ color: colors.muted, fontSize: 13, textAlign: "center", lineHeight: 19 }}>{filter === "Todas" && !search ? "Importa XML CFDI para consultar tus facturas sin conexión." : "Prueba con otro filtro o texto de búsqueda."}</Text></View> : null}
+    {!loading && !loadError && rows.length === 0 ? <View style={{ minHeight: 190, borderRadius: 18, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, alignItems: "center", justifyContent: "center", padding: 22, gap: 10 }}><Text style={{ fontSize: 24, color: colors.muted }}>▤</Text><Text style={{ color: colors.text, fontSize: 15, fontWeight: "600" }}>{filter === "Sin OC" ? "No hay facturas sin OC" : "Sin coincidencias locales"}</Text><Text style={{ color: colors.muted, fontSize: 13, textAlign: "center", lineHeight: 19 }}>{!shortcut && filter === "Todas" && !search ? "Importa XML CFDI para consultar tus facturas sin conexión." : "No hay facturas para este filtro o búsqueda."}</Text></View> : null}
     {rows.map((row) => <Pressable key={row.id} accessibilityRole="button" onPress={() => router.push({ pathname: "/invoice/[id]", params: { id: row.id } })} style={{ padding: 16, borderRadius: 18, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, gap: 8 }}><View style={{ flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: 8 }}><Text style={{ flex: 1, color: colors.text, fontSize: 15, fontWeight: "600" }}>{row.issuer_name}</Text><Text style={{ color: colors.accent, fontSize: 14, fontWeight: "600" }}>{money(row.total_minor, row.currency)}</Text></View><Text style={{ color: colors.secondary, fontSize: 12 }}>{row.folio ? `Folio ${row.folio} · ` : ""}{row.invoice_date.slice(0, 10)} · {row.management_period}</Text><View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}><Text style={{ color: colors.muted, fontSize: 12 }}>{statusLabel(row.administrative_status)} · {row.has_xml ? "XML guardado" : "Sin XML"}</Text><Text style={{ color: colors.muted, fontSize: 12 }}>{money(row.paid_minor, row.currency)} pagado</Text></View></Pressable>)}
     <Modal visible={filtersVisible} animationType="slide" transparent onRequestClose={() => setFiltersVisible(false)}>
       <View style={{ flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.58)" }}><Pressable accessibilityRole="button" accessibilityLabel="Cerrar filtros" onPress={() => setFiltersVisible(false)} style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0 }} /><View style={{ padding: 20, paddingBottom: 28, borderTopLeftRadius: 24, borderTopRightRadius: 24, backgroundColor: colors.surface, gap: 14 }}><View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}><View style={{ gap: 4 }}><Text style={{ color: colors.text, fontSize: 18, fontWeight: "700" }}>Filtrar facturas</Text><Text style={{ color: colors.muted, fontSize: 12 }}>Estado de gestión y documentos</Text></View><Pressable accessibilityRole="button" accessibilityLabel="Cerrar" onPress={() => setFiltersVisible(false)} style={{ width: 40, height: 40, alignItems: "center", justifyContent: "center", borderRadius: 20, backgroundColor: colors.surfaceAlt }}><Text style={{ color: colors.text, fontSize: 20 }}>×</Text></Pressable></View>{filters.map((item) => <Pressable key={item} accessibilityRole="button" accessibilityState={{ selected: filter === item }} onPress={() => { setFilter(item); setFiltersVisible(false); }} style={{ minHeight: 48, paddingHorizontal: 14, borderRadius: 13, borderWidth: 1, borderColor: filter === item ? colors.accent : colors.border, backgroundColor: filter === item ? colors.surfaceAlt : "transparent", flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}><Text style={{ color: filter === item ? colors.accent : colors.text, fontSize: 14 }}>{item}</Text><Text style={{ color: colors.accent }}>{filter === item ? "✓" : ""}</Text></Pressable>)}</View></View>

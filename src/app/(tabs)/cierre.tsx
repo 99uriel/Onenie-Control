@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Alert, Modal, Pressable, Text, TextInput, View } from "react-native";
 import { useSQLiteContext } from "expo-sqlite";
+import { useLocalSearchParams } from "expo-router";
 import { Screen } from "../../components/Screen";
 import { Heading } from "../../components/Heading";
 import { ClosingChecklistSkeleton, useDelayedLoading } from "../../components/LoadingSkeleton";
 import { colors } from "../../theme/tokens";
+import { periodLabel, validPeriodKey } from "../../features/database/periodLabels";
 import {
   addClosingCheck,
   closeMonthlyPeriod,
@@ -25,10 +27,11 @@ function periodAtOffset(offset: number) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
 }
 
-function periodLabel(periodKey: string) {
-  const [year, month] = periodKey.split("-").map(Number);
-  const label = new Date(year, month - 1, 1).toLocaleDateString("es-MX", { month: "long", year: "numeric" });
-  return label.charAt(0).toLocaleUpperCase("es-MX") + label.slice(1);
+function offsetForPeriod(period: string | undefined) {
+  if (!period) return 0;
+  const [year, month] = period.split("-").map(Number);
+  const now = new Date();
+  return (year - now.getFullYear()) * 12 + month - 1 - now.getMonth();
 }
 
 function localTimestamp(value: string | null) {
@@ -37,8 +40,18 @@ function localTimestamp(value: string | null) {
 }
 
 export default function Cierre() {
+  const params = useLocalSearchParams<{ periodo?: string; pendientes?: string; acceso?: string }>();
+  const period = validPeriodKey(params.periodo);
+  return <ClosingScreen key={`${period ?? "actual"}:${params.acceso ?? ""}`}
+    initialOffset={offsetForPeriod(period)} initiallyPending={params.pendientes === "1"} />;
+}
+
+function ClosingScreen({ initialOffset, initiallyPending }: { initialOffset: number; initiallyPending: boolean }) {
   const db = useSQLiteContext();
-  const [monthOffset, setMonthOffset] = useState(0);
+  const [monthOffset, setMonthOffset] = useState(initialOffset);
+  const [pendingOnly, setPendingOnly] = useState(initiallyPending);
+  const minimumOffset = Math.min(-36, initialOffset);
+  const maximumOffset = Math.max(0, initialOffset);
   const periodKey = useMemo(() => periodAtOffset(monthOffset), [monthOffset]);
   const [checks, setChecks] = useState<ClosingCheck[]>([]);
   const [closed, setClosed] = useState(false);
@@ -79,6 +92,13 @@ export default function Cierre() {
 
   const complete = checks.filter((check) => check.is_completed === 1).length;
   const allComplete = checks.length > 0 && complete === checks.length;
+  const visibleChecks = pendingOnly ? checks.filter((check) => check.is_completed === 0) : checks;
+
+  const changeMonth = (offset: number) => {
+    setLoading(true);
+    setLoadError("");
+    setMonthOffset(offset);
+  };
 
   const onToggle = useCallback(async (check: ClosingCheck) => {
     if (busy || closed) return;
@@ -156,9 +176,9 @@ export default function Cierre() {
     <Heading title="Cierre"/>
     <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
       <View style={{ flexDirection: "row", alignItems: "center", height: 44, paddingHorizontal: 8, borderRadius: 22, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border }}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Mes anterior" disabled={busy || loading} onPress={() => { setLoading(true); setLoadError(""); setMonthOffset((value) => Math.max(-36, value - 1)); }} style={{ width: 34, alignItems: "center" }}><Text style={{ color: colors.accent, fontSize: 22 }}>‹</Text></Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="Mes anterior" disabled={busy || loading || monthOffset <= minimumOffset} onPress={() => changeMonth(monthOffset - 1)} style={{ width: 34, alignItems: "center" }}><Text style={{ color: monthOffset > minimumOffset ? colors.accent : colors.muted, fontSize: 22 }}>‹</Text></Pressable>
         <Text style={{ color: colors.text, fontSize: 13, minWidth: 112, textAlign: "center" }}>{periodLabel(periodKey)}</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel="Mes siguiente" disabled={busy || loading || monthOffset >= 0} onPress={() => { setLoading(true); setLoadError(""); setMonthOffset((value) => Math.min(0, value + 1)); }} style={{ width: 34, alignItems: "center" }}><Text style={{ color: monthOffset < 0 ? colors.accent : colors.muted, fontSize: 22 }}>›</Text></Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="Mes siguiente" disabled={busy || loading || monthOffset >= maximumOffset} onPress={() => changeMonth(monthOffset + 1)} style={{ width: 34, alignItems: "center" }}><Text style={{ color: monthOffset < maximumOffset ? colors.accent : colors.muted, fontSize: 22 }}>›</Text></Pressable>
       </View>
       <View style={{ alignItems: "flex-end", gap: 4 }}><Text style={{ color: colors.muted, fontSize: 10.5, letterSpacing: 1 }}>{closed ? "MES CERRADO EL" : "PLAZO DE CIERRE"}</Text><Text style={{ color: closed ? colors.success : colors.pending, fontSize: 12 }}>{closed ? localTimestamp(closedAtUtc) : "Hasta el día 7 del siguiente"}</Text></View>
     </View>
@@ -172,8 +192,14 @@ export default function Cierre() {
 
     {loading && showLoadingSkeleton && checks.length === 0 ? <ClosingChecklistSkeleton /> : null}
     <View style={{ gap: 6 }}>
-      <View style={{ flexDirection: "row", justifyContent: "space-between", paddingBottom: 8 }}><Text style={{ color: colors.muted, fontSize: 11, letterSpacing: 1.5 }}>CHECKS DEL CIERRE</Text><Text style={{ color: colors.muted, fontSize: 11 }}>Se repiten cada mes</Text></View>
-      {!loading ? checks.map((check, index) => {
+      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+        <Text style={{ flex: 1, color: colors.muted, fontSize: 11, letterSpacing: 1.5 }}>{pendingOnly ? "TAREAS PENDIENTES" : "TAREAS DEL CIERRE"}</Text>
+        <Pressable accessibilityRole="button" onPress={() => setPendingOnly((value) => !value)} style={{ minHeight: 44, justifyContent: "center" }}>
+          <Text style={{ color: colors.accent }}>{pendingOnly ? "Ver todas" : "Solo pendientes"}</Text>
+        </Pressable>
+      </View>
+      {!loading && pendingOnly && !visibleChecks.length && !loadError ? <Text style={{ color: colors.secondary }}>No hay tareas pendientes para este mes.</Text> : null}
+      {!loading ? visibleChecks.map((check, index) => {
         const checked = check.is_completed === 1;
         return <Pressable key={check.id} disabled={busy || closed || loading} onPress={() => void onToggle(check)} accessibilityRole="checkbox" accessibilityState={{ checked, disabled: busy || closed }} accessibilityLabel={check.label} style={{ minHeight: 58, flexDirection: "row", alignItems: "center", gap: 8, borderTopWidth: index === 0 ? 0 : 1, borderTopColor: colors.border, opacity: busy && !checked ? 0.65 : 1 }}>
           <View style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}><View style={{ width: 26, height: 26, borderRadius: 8, alignItems: "center", justifyContent: "center", backgroundColor: checked ? colors.accent : "transparent", borderWidth: checked ? 0 : 2, borderColor: colors.checkbox }}>{checked && <Text style={{ color: colors.background, fontWeight: "700" }}>✓</Text>}</View></View>
