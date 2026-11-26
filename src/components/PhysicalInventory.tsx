@@ -12,6 +12,7 @@ import { Heading } from "./Heading";
 import { Screen } from "./Screen";
 import { colors } from "../theme/tokens";
 import { isValidVin, normalizeVin } from "../features/inventory/inventoryRepository";
+import { InventoryCamera, type FocusPoint, type FocusStatus, type InventoryCameraCapabilities } from "../features/inventory/inventoryCamera";
 import {
   closePhysicalRound, departments, latestVehicleReference, listPhysicalCaptures, listPhysicalRounds, lookupPhysicalVin,
   reconcilePhysicalRound, referenceNotes, resolvePhysicalVin, savePhysicalCapture, startPhysicalRound, storeVehicleReference,
@@ -24,6 +25,7 @@ const input = { padding: 12, minHeight: 44, borderColor: colors.border, borderWi
 const editableFields = [["model", "Modelo"], ["color", "Color"], ["plate", "Placa"], ["observation", "Observación"]] as const;
 type Draft = VehicleInput & { reference: ReferenceStatus };
 const zoomLevels = [0, 0.12, 0.25, 0.4, 0.6];
+const zoomRatios = [1, 1.5, 2, 2.5, 3];
 
 function Button({ label, onPress, disabled, tone, selected }: {
   label: string; onPress: () => void; disabled?: boolean; tone?: "accent" | "outline" | "success" | "pending"; selected?: boolean;
@@ -65,6 +67,11 @@ export function PhysicalInventory({ onDemo }: { onDemo?: () => void }) {
   const [editing, setEditing] = useState(false);
   const [torch, setTorch] = useState(false);
   const [zoomStep, setZoomStep] = useState(0);
+  const [cameraCapabilities, setCameraCapabilities] = useState<InventoryCameraCapabilities | null>(null);
+  const [exposureIndex, setExposureIndex] = useState(0);
+  const [focusPoint, setFocusPoint] = useState<FocusPoint | null>(null);
+  const [focusStatus, setFocusStatus] = useState<FocusStatus | "focusing" | null>(null);
+  const [previewSize, setPreviewSize] = useState({ width: 0, height: 0 });
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -158,6 +165,10 @@ export function PhysicalInventory({ onDemo }: { onDemo?: () => void }) {
   const openScanner = async () => {
     setTorch(false);
     setZoomStep(0);
+    setCameraCapabilities(null);
+    setExposureIndex(0);
+    setFocusPoint(null);
+    setFocusStatus(null);
     setEditing(false);
     setDraft(null);
     setVin("");
@@ -258,6 +269,8 @@ export function PhysicalInventory({ onDemo }: { onDemo?: () => void }) {
     setDraft(null);
     setVin("");
     acceptingScan.current = !manual;
+    setFocusPoint(null);
+    setFocusStatus(null);
   });
 
   const share = () => {
@@ -285,6 +298,35 @@ export function PhysicalInventory({ onDemo }: { onDemo?: () => void }) {
 
   const cameraVisible = scanner && !manual && !draft;
   const scannerVersion = scannerSession.current;
+  const adjustedZoom = [...new Set(zoomRatios.map((ratio) => Math.min(ratio, cameraCapabilities?.maxZoom ?? 1)))];
+  const currentZoomStep = Math.min(zoomStep, (InventoryCamera ? adjustedZoom : zoomLevels).length - 1);
+  const maximumZoomStep = (InventoryCamera ? adjustedZoom : zoomLevels).length - 1;
+  const exposureEv = (exposureIndex * (cameraCapabilities?.exposureStep ?? 0)).toFixed(1);
+  const exposureLabel = exposureIndex === 0 ? "Brillo 0 EV" : "Brillo " + (exposureIndex > 0 ? "+" : "") + exposureEv + " EV";
+  const focusLabel = ({
+    focusing: "Enfocando…", focused: "Enfoque listo", retry: "Prueba mover el teléfono y vuelve a enfocar.",
+    unavailable: "El enfoque puntual no está disponible.",
+  } as const)[focusStatus ?? "focusing"];
+
+  const requestFocus = (x: number, y: number) => {
+    if (!cameraCapabilities) return;
+    setFocusPoint((current) => ({ x, y, request: (current?.request ?? 0) + 1 }));
+    setFocusStatus("focusing");
+  };
+
+  const cameraError = () => {
+    if (scannerSession.current !== scannerVersion) return;
+    acceptingScan.current = false;
+    setManual(true);
+    setCameraCapabilities(null);
+    setError("No se pudo abrir la cámara. Puedes teclear el VIN.");
+  };
+
+  const scanBarcode = (data: string) => {
+    if (gate.current || !acceptingScan.current || scannerSession.current !== scannerVersion) return;
+    acceptingScan.current = false;
+    search(data, true);
+  };
 
   return <Screen>
     <Heading title="Inventario físico" />
@@ -362,34 +404,53 @@ export function PhysicalInventory({ onDemo }: { onDemo?: () => void }) {
         </View>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.scannerContent}>
           {cameraVisible ? <>
-            <View style={styles.preview}>
-              <CameraView facing="back" style={StyleSheet.absoluteFill} enableTorch={torch} zoom={zoomLevels[zoomStep]}
-                barcodeScannerSettings={{ barcodeTypes: ["qr", "code39", "code128", "pdf417"] }}
-                onMountError={() => {
-                  if (scannerSession.current !== scannerVersion) return;
-                  acceptingScan.current = false;
-                  setManual(true);
-                  setError("No se pudo abrir la cámara. Puedes teclear el VIN.");
+            <View style={styles.preview} onLayout={({ nativeEvent: { layout } }) => setPreviewSize({ width: layout.width, height: layout.height })}>
+              {InventoryCamera ? <InventoryCamera style={StyleSheet.absoluteFill} torch={torch}
+                zoomRatio={adjustedZoom[currentZoomStep]} exposureIndex={exposureIndex} focusPoint={focusPoint}
+                onCameraReady={({ nativeEvent }) => {
+                  if (scannerSession.current === scannerVersion) setCameraCapabilities(nativeEvent);
                 }}
-                onBarcodeScanned={({ data }) => {
-                  if (gate.current || !acceptingScan.current || scannerSession.current !== scannerVersion) return;
-                  acceptingScan.current = false;
-                  search(data, true);
+                onCameraError={cameraError} onBarcode={({ nativeEvent }) => scanBarcode(nativeEvent.data)}
+                onFocusResult={({ nativeEvent }) => {
+                  if (scannerSession.current === scannerVersion) setFocusStatus(nativeEvent.status);
                 }} />
+                : <CameraView facing="back" style={StyleSheet.absoluteFill} enableTorch={torch} zoom={zoomLevels[currentZoomStep]}
+                  barcodeScannerSettings={{ barcodeTypes: ["qr", "code39", "code128", "pdf417"] }}
+                  onMountError={cameraError} onBarcodeScanned={({ data }) => scanBarcode(data)} />}
               <View pointerEvents="none" style={styles.guide}>
                 <View style={[styles.corner, styles.topLeft]} /><View style={[styles.corner, styles.topRight]} />
                 <View style={[styles.corner, styles.bottomLeft]} /><View style={[styles.corner, styles.bottomRight]} />
                 <View style={styles.scanLine} />
               </View>
+              {InventoryCamera ? <Pressable accessibilityRole="button" accessibilityLabel="Enfocar cámara"
+                disabled={!cameraCapabilities} style={StyleSheet.absoluteFill} onPress={({ nativeEvent }) => {
+                  if (previewSize.width && previewSize.height) {
+                    requestFocus(nativeEvent.locationX / previewSize.width, nativeEvent.locationY / previewSize.height);
+                  }
+                }} /> : null}
             </View>
-            <Text style={styles.centeredHint}>Apunta al QR o al código de barras del parabrisas. Si hay reflejo, cambia el ángulo.</Text>
+            <Text style={styles.centeredHint}>{InventoryCamera
+              ? "Apunta al código del parabrisas y toca la imagen para enfocar."
+              : "Apunta al QR o al código de barras del parabrisas. Si hay reflejo, cambia el ángulo."}</Text>
             <View style={styles.zoomControls}>
-              <Button label="Zoom −" tone="outline" onPress={() => setZoomStep(zoomStep - 1)} disabled={zoomStep === 0} />
-              <Text accessibilityLiveRegion="polite" style={styles.centeredHint}>Nivel {zoomStep + 1} de {zoomLevels.length}</Text>
-              <Button label="Zoom +" tone="outline" onPress={() => setZoomStep(zoomStep + 1)} disabled={zoomStep === zoomLevels.length - 1} />
+              <Button label="Zoom −" tone="outline" onPress={() => setZoomStep(currentZoomStep - 1)} disabled={currentZoomStep === 0} />
+              <Text accessibilityLiveRegion="polite" style={styles.centeredHint}>{InventoryCamera
+                ? adjustedZoom[currentZoomStep].toLocaleString("es-MX", { maximumFractionDigits: 1 }) + "×"
+                : "Nivel " + (currentZoomStep + 1) + " de " + zoomLevels.length}</Text>
+              <Button label="Zoom +" tone="outline" onPress={() => setZoomStep(currentZoomStep + 1)} disabled={currentZoomStep === maximumZoomStep} />
             </View>
+            {InventoryCamera ? <>
+              <View style={styles.zoomControls}>
+                <Button label="Brillo −" tone="outline" onPress={() => setExposureIndex(exposureIndex - 1)} disabled={exposureIndex <= (cameraCapabilities?.minExposure ?? 0)} />
+                <Text accessibilityLiveRegion="polite" style={styles.centeredHint}>{exposureLabel}</Text>
+                <Button label="Brillo +" tone="outline" onPress={() => setExposureIndex(exposureIndex + 1)} disabled={exposureIndex >= (cameraCapabilities?.maxExposure ?? 0)} />
+              </View>
+              {focusStatus ? <Text accessibilityLiveRegion="polite" style={styles.centeredHint}>{focusLabel}</Text> : null}
+              <Text style={styles.centeredHint}>{cameraCapabilities?.mainLensPinned ? "Cámara principal fijada" : "Cámara trasera"}</Text>
+            </> : null}
             <View style={styles.actions}>
-              <View style={styles.action}><Button label={torch ? "Linterna encendida" : "Linterna"} tone="outline" selected={torch} onPress={() => setTorch(!torch)} /></View>
+              <View style={styles.action}><Button label={torch ? "Linterna encendida" : "Linterna"} tone="outline" selected={torch}
+                onPress={() => setTorch(!torch)} disabled={Boolean(InventoryCamera && !cameraCapabilities?.torchSupported)} /></View>
               <View style={styles.action}><Button label="Teclear VIN" tone="outline" disabled={busy} onPress={() => {
                 acceptingScan.current = false;
                 setManual(true);

@@ -1,0 +1,31 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+android {
+  namespace "expo.modules.onenieinventorycamera"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+  }
+}
+
+configurations.configureEach {
+  resolutionStrategy.force "com.google.guava:listenablefuture:1.0"
+}
+
+dependencies {
+  def cameraVersion = "1.6.0"
+  implementation "androidx.camera:camera-camera2:$cameraVersion"
+  implementation "androidx.camera:camera-lifecycle:$cameraVersion"
+  implementation "androidx.camera:camera-view:$cameraVersion"
+  implementation "androidx.core:core-ktx:1.18.0"
+  implementation "androidx.lifecycle:lifecycle-livedata:2.10.0"
+  implementation "com.google.mlkit:barcode-scanning:17.3.0"
+
+  constraints {
+    // Use the same AppCompat generation as Expo Camera for ML Kit's transitive dependencies.
+    implementation "androidx.appcompat:appcompat:1.7.1"
+  }
+}

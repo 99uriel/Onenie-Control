@@ -3,6 +3,7 @@ node_modules/
 dist/
 /android/
 /modules/onenie-pdf/android/build/
+/modules/onenie-inventory-camera/android/build/
 ios/
 *.apk
 *.aab
