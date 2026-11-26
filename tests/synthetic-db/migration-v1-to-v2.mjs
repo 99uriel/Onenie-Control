@@ -79,7 +79,7 @@ try {
   }
 
   await migrateDatabase(adapter);
-  assert.equal(db.prepare("PRAGMA user_version").get().user_version, 7, "La base sintética debe quedar en el esquema actual 7.");
+  assert.equal(db.prepare("PRAGMA user_version").get().user_version, 8, "La base sintética debe quedar en el esquema actual 8.");
 
   const migratedInvoices = db.prepare(
     `SELECT i.id, i.legacy_responsible_code, r.code AS responsible_code, r.is_mine
@@ -118,10 +118,10 @@ try {
 
   const catalogCount = db.prepare("SELECT COUNT(*) AS count FROM responsibles").get().count;
   await migrateDatabase(adapter);
-  assert.equal(db.prepare("PRAGMA user_version").get().user_version, 7, "Una segunda apertura debe conservar el esquema 7.");
+  assert.equal(db.prepare("PRAGMA user_version").get().user_version, 8, "Una segunda apertura debe conservar el esquema 8.");
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM responsibles").get().count, catalogCount, "Una segunda apertura no debe duplicar responsables.");
 
-  console.log(`PASS: migración sintética v1→v7; se verificó el mapeo de responsables v2, ${migratedInvoices.length} facturas y ${migratedRules.length} reglas; reejecución idempotente; FK íntegras.`);
+  console.log(`PASS: migración sintética v1→v8; se verificó el mapeo de responsables v2, ${migratedInvoices.length} facturas y ${migratedRules.length} reglas; reejecución idempotente; FK íntegras.`);
 } finally {
   db.close();
 }

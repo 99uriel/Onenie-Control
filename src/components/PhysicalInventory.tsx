@@ -12,7 +12,7 @@ import { Screen } from "./Screen";
 import { colors } from "../theme/tokens";
 import { isValidVin, normalizeVin } from "../features/inventory/inventoryRepository";
 import {
-  departments, latestVehicleReference, listPhysicalCaptures, listPhysicalRounds, lookupPhysicalVin,
+  departments, latestVehicleReference, listPhysicalCaptures, listPhysicalRounds, lookupPhysicalVin, reconcilePhysicalRound,
   savePhysicalCapture, startPhysicalRound, storeVehicleReference,
   type CapturedVehicle, type Department, type PhysicalRound, type VehicleInput, type VehicleReferenceSource,
 } from "../features/inventory/physicalInventoryRepository";
@@ -41,6 +41,11 @@ export function PhysicalInventory({ onDemo }: { onDemo?: () => void }) {
   const [round, setRound] = useState<PhysicalRound | null>(null);
   const [department, setDepartment] = useState<Department | null>(null);
   const [captures, setCaptures] = useState<CapturedVehicle[]>([]);
+  const [review, setReview] = useState<{
+    round: PhysicalRound; captures: CapturedVehicle[]; result: Awaited<ReturnType<typeof reconcilePhysicalRound>> | null;
+  } | null>(null);
+  const currentReview = review?.round === round && review?.captures === captures ? review : null;
+  const reconciliation = currentReview?.result;
   const [roundPicker, setRoundPicker] = useState(false);
   const [vin, setVin] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -58,6 +63,14 @@ export function PhysicalInventory({ onDemo }: { onDemo?: () => void }) {
     });
     return () => subscription.remove();
   }, [scanner]);
+
+  useEffect(() => {
+    let active = true;
+    if (round) void reconcilePhysicalRound(db, round, captures).then((result) => {
+      if (active) setReview({ round, captures, result });
+    }).catch(() => { if (active) setReview({ round, captures, result: null }); });
+    return () => { active = false; };
+  }, [db, round, captures]);
 
   const applyRound = useCallback(async (selected: PhysicalRound | null) => {
     const rows = selected ? await listPhysicalCaptures(db, selected.id) : [];
@@ -151,7 +164,7 @@ export function PhysicalInventory({ onDemo }: { onDemo?: () => void }) {
   });
 
   const share = () => {
-    if (!round || !captures.length || gate.current) return;
+    if (!round || (!captures.length && !reconciliation?.rows?.length) || gate.current) return;
     Alert.alert("Excel de inventario", round.department + " · " + captures.length + " unidades capturadas", [
       { text: "Cancelar", style: "cancel" },
       { text: "Compartir o enviar", onPress: () => void run(async () => {
@@ -161,11 +174,17 @@ export function PhysicalInventory({ onDemo }: { onDemo?: () => void }) {
         dir.create({ intermediates: true, idempotent: true });
         const day = new Date(round.started_at_utc).toLocaleDateString("sv-SE");
         const file = new File(dir, "Inventario-" + round.department.replaceAll(" ", "-") + "-" + day + ".xlsx");
-        file.write(buildPhysicalInventoryExcel(round.department, captures));
+        const review = await reconcilePhysicalRound(db, round, captures);
+        file.write(buildPhysicalInventoryExcel(round.department, captures, review.rows ?? undefined));
         await native.shareInventoryWorkbook(file.uri);
       }) },
     ]);
   };
+
+  const counts = reconciliation?.rows?.reduce((result, item) => {
+    result[item.status] += 1;
+    return result;
+  }, { Coincide: 0, Faltante: 0, Sobrante: 0, Discrepancia: 0 });
 
   return <Screen>
     <Heading title="Inventario físico" />
@@ -211,7 +230,22 @@ export function PhysicalInventory({ onDemo }: { onDemo?: () => void }) {
         {error ? <Text accessibilityRole="alert" style={{ color: colors.attention }}>{error}</Text> : null}
         {notice ? <Text accessibilityLiveRegion="polite" style={{ color: colors.success }}>{notice}</Text> : null}
       </View>
-      {captures.length > 0 ? <View style={card}>
+      <View style={card}>
+        <Text style={{ color: colors.text, fontWeight: "700" }}>Conciliación por departamento</Text>
+        {counts ? <>
+          <Text style={{ color: colors.secondary }}>
+            {counts.Coincide} coinciden · {counts.Faltante} faltantes · {counts.Sobrante} sobrantes · {counts.Discrepancia} discrepancias
+          </Text>
+          {reconciliation?.rows?.filter((item) => item.status !== "Coincide").slice(0, 5).map((item) =>
+            <Text key={item.vin} style={{ color: colors.muted }}>{item.status} · {item.vin} · {item.observation}</Text>)}
+          <Text style={{ color: colors.muted }}>El Excel incluye el detalle de la conciliación en otra hoja.</Text>
+        </> : <Text style={{ color: colors.muted }}>
+          {currentReview && !reconciliation ? "No se pudo consultar la conciliación."
+            : reconciliation ? "Falta un Departamento válido por VIN en la base. Puedes capturar y exportar las unidades observadas."
+              : "Calculando conciliación…"}
+        </Text>}
+      </View>
+      {captures.length > 0 || Boolean(reconciliation?.rows?.length) ? <View style={card}>
         <Button label="Compartir o enviar Excel" onPress={share} disabled={busy} />
         {captures.slice(-5).reverse().map((item) => <View key={item.vin} style={{ borderTopWidth: 1, borderTopColor: colors.border, paddingTop: 8 }}>
           <Text style={{ color: colors.text }}>{item.vin}{item.model ? " · " + item.model : ""}</Text>

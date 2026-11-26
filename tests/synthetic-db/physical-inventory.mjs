@@ -23,6 +23,7 @@ const { migrateDatabase } = require("../../src/features/database/migrations.ts")
 const { readInventoryWorkbook, buildPhysicalInventoryExcel } = require("../../src/features/inventory/physicalInventoryWorkbook.ts");
 const {
   latestVehicleReference, storeVehicleReference, startPhysicalRound, lookupPhysicalVin, savePhysicalCapture, listPhysicalCaptures,
+  listPhysicalRounds, reconcilePhysicalRound,
 } = require("../../src/features/inventory/physicalInventoryRepository.ts");
 const db = new DatabaseSync(":memory:");
 const transact = async (action) => {
@@ -77,7 +78,7 @@ const xls = xlsx.write(workbook, { bookType: "biff8", type: "buffer" });
 const { vehicles, invalidRows } = readInventoryWorkbook(xls);
 assert.equal(invalidRows, 1);
 assert.equal(vehicles.length, 3);
-assert.deepEqual(vehicles.find((item) => item.vin === known), { vin: known, model: "Modelo Demo", plate: "001ABC", color: "Blanco", conflicted: false });
+assert.deepEqual(vehicles.find((item) => item.vin === known), { vin: known, model: "Modelo Demo", plate: "001ABC", color: "Blanco", conflicted: false, department: null });
 assert.equal(vehicles.find((item) => item.vin === conflict).conflicted, true);
 assert.equal(vehicles.find((item) => item.vin === conflict).color, "");
 assert.deepEqual(readInventoryWorkbook(xlsx.write(workbook, { bookType: "xlsx", type: "buffer" })).vehicles, vehicles);
@@ -108,10 +109,45 @@ assert.equal(table.find((item) => item[3] === missing)[4], "Sin registro en la b
 assert.equal(table.find((item) => item[3] === conflict)[4], "Datos distintos en la base · =Nota literal");
 assert.ok(!table.some((item) => item[3] === notCaptured));
 assert.ok(!Object.values(sheet).some((cell) => cell?.f));
+assert.deepEqual(await reconcilePhysicalRound(adapter, (await listPhysicalRounds(adapter)).find((item) => item.id === round), captures),
+  { unassigned: 3, rows: null });
+
+const outside = "SYNTH000000000014";
+const scopedWorkbook = xlsx.utils.book_new();
+const scopedRows = [
+  ["Modelo", "VIN", "Placas", "Color1", "Departamento"],
+  ["Modelo Demo", known, "001ABC", "Blanco", "Servicio"],
+  ["Modelo distinto", conflict, "002ABC", "Azul", "SERVICIO"],
+  ["Modelo pendiente", notCaptured, "003ABC", "Gris", "Servicio"],
+  ["Modelo fuera", outside, "004ABC", "Negro", "AutosNuevos"],
+];
+xlsx.utils.book_append_sheet(scopedWorkbook, xlsx.utils.aoa_to_sheet(scopedRows), "Referencia");
+const scopedXlsx = xlsx.write(scopedWorkbook, { bookType: "xlsx", type: "buffer" });
+const scoped = readInventoryWorkbook(scopedXlsx);
+assert.equal(scoped.vehicles.find((item) => item.vin === outside).department, "AUTOS NUEVOS");
+const scopedSource = await storeVehicleReference(adapter, "Onenie-QA-Departamentos.xlsx", scoped.vehicles, 0);
+const scopedId = await startPhysicalRound(adapter, scopedSource.id, "SERVICIO");
+const scopedRound = (await listPhysicalRounds(adapter)).find((item) => item.id === scopedId);
+for (const unit of [
+  { vin: known, model: "modelo demo", color: "BLANCO", plate: "001ABC" },
+  { vin: conflict, model: "Modelo distinto", color: "Rojo", plate: "002ABC" },
+  { vin: outside, model: "Modelo fuera", color: "Negro", plate: "004ABC" },
+  { vin: missing, model: "Manual", color: "", plate: "" },
+]) await savePhysicalCapture(adapter, scopedId, { ...unit, observation: "" });
+const scopedCaptures = await listPhysicalCaptures(adapter, scopedId);
+const review = await reconcilePhysicalRound(adapter, scopedRound, scopedCaptures);
+assert.deepEqual(Object.fromEntries(review.rows.map((item) => [item.vin, item.status])),
+  { [known]: "Coincide", [conflict]: "Discrepancia", [notCaptured]: "Faltante", [outside]: "Sobrante", [missing]: "Sobrante" });
+assert.match(review.rows.find((item) => item.vin === conflict).observation, /Color esperado: Azul/);
+const report = xlsx.read(buildPhysicalInventoryExcel("SERVICIO", scopedCaptures, review.rows), { type: "array" });
+assert.deepEqual(report.SheetNames, ["SERVICIO", "Conciliación"]);
+assert.ok(!xlsx.utils.sheet_to_json(report.Sheets.SERVICIO, { header: 1 }).some((item) => item[3] === notCaptured));
+assert.ok(xlsx.utils.sheet_to_json(report.Sheets.Conciliación, { header: 1 }).some((item) => item[0] === "Faltante" && item[4] === notCaptured));
 assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
 db.close();
 
 if (process.argv[2]) fs.writeFileSync(process.argv[2], xls);
+if (process.argv[4]) fs.writeFileSync(process.argv[4], scopedXlsx);
 if (process.argv[3]) {
   const local = readInventoryWorkbook(fs.readFileSync(process.argv[3]));
   console.log("Archivo de referencia validado localmente. VIN únicos:", local.vehicles.length, "Filas omitidas:", local.invalidRows);

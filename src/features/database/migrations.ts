@@ -1,6 +1,6 @@
 import type { SQLiteDatabase } from "expo-sqlite";
 
-const SCHEMA_VERSION = 7;
+const SCHEMA_VERSION = 8;
 
 const INITIAL_SCHEMA = `
 CREATE TABLE suppliers (
@@ -632,6 +632,16 @@ export async function migrateDatabase(db: SQLiteDatabase): Promise<void> {
           PRIMARY KEY (round_id, vin)
         );
         PRAGMA user_version = 7;
+      `);
+    });
+  }
+  if (currentVersion < 8) {
+    await db.withTransactionAsync(async () => {
+      await db.execAsync(`
+        ALTER TABLE vehicle_reference_units ADD COLUMN department TEXT
+          CHECK (department IN ('AUTOS NUEVOS', 'SEMINUEVOS', 'HYP', 'SERVICIO'));
+        CREATE INDEX reference_units_department_idx ON vehicle_reference_units(source_id, department);
+        PRAGMA user_version = 8;
       `);
     });
   }

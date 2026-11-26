@@ -137,12 +137,21 @@ La revisión posterior de `npm audit --omit=dev` mantuvo seis entradas de paquet
 - Release compilada sin servicios de compilación remota y sin cargar archivos de entorno. Paquete `com.onenie.control`, versión 0.2.0, código 2, con `arm64-v8a` y `x86_64`. Se verificaron la firma, su coincidencia con la Release anterior archivada (código 1), el proveedor de documentos y el bundle Hermes integrado.
 - Artefacto local: `dist/qa-android/onenie-piloto-local-0.2.0-vc2-b60f8f77.apk`. SHA-256: `b60f8f77801ffcce2ee912465cd11850c15489589fe5267ba563edfd7f55b9cb`.
 - Pasaron TypeScript, ESLint en código y pruebas, y seis pruebas de escritorio con datos ficticios. Cubren migraciones SQLite, importación mensual XLS/XLSX y su reversión, flujo de factura y OC (incluidos los límites de $1.00 y $1.01), e inventario físico y exportación XLSX.
-- El emulador no llegó a arrancar Android. La unidad C: no tenía espacio para el perfil original. El perfil aislado en D: superó esa comprobación, pero faltaba aceleración de CPU y el modo por software quedó sin conexión ADB. Quedan pendientes el arranque real sin Metro y la actualización en el Motorola con comprobación de datos previos y de los flujos principales.
+- En esa primera compilación, el emulador no llegó a arrancar Android. La validación física de la APK que la sustituyó se documenta en «Cierre del piloto local en el Motorola».
 
 ### Pagos locales desde la ficha
 
 - La ficha muestra pagado, saldo e historial. Permite marcar la factura como enviada a pago en el seguimiento local, registrar un abono o liquidar el saldo en la moneda de la factura. El registro admite fecha, método, referencia y observaciones.
 - La reversión de un pago aplicado por completo a una factura requiere motivo y agrega un movimiento compensatorio. El pago original se conserva. Se usan las tablas existentes de SQLite sin migración de esquema. Facturas incluye el filtro «Pagadas» y actualiza «Esperando pago» según el saldo.
 - TypeScript, ESLint y las seis pruebas de escritorio pasaron. También se generó el bundle de producción para Android. La prueba de facturas verifica abono, liquidación, sobrepago por un centavo, fecha inválida, factura cancelada, reversión duplicada y rollback si falla la escritura local.
-- Falta probar la interfaz y la persistencia tras un arranque en frío en el Motorola con una APK nueva. La APK piloto archivada en la sección anterior se compiló antes de este cambio.
+- La primera APK piloto archivada se compiló antes del flujo de pagos. La validación física de la APK que la sustituyó se documenta a continuación.
+
+### Cierre del piloto local en el Motorola
+
+- Se compiló e instaló la APK normal `dist/qa-android/onenie-local-0.2.0-vc2-3686848c.apk`, versión 0.2.0, código 2. SHA-256 del archivo y del instalado: `3686848c58bdecbbcb16640edd829af7d749002f285271f2828b48ab6f404640`. Se verificó la firma contra la APK que estaba instalada. La actualización por USB conservó la primera fecha de instalación y el registro previo del perfil principal.
+- La APK arrancó sin Metro, con Wi-Fi y datos móviles apagados. En un perfil de prueba del mismo Motorola, la factura ficticia importada antes de la actualización reapareció con su XML. El Excel mensual agregó tres facturas y la ficha guardó una OC digital de $1,150.00 con diferencia de $1.00.
+- En la misma factura ficticia se registró un abono de $160.00 y una liquidación de $1,000.00. Apareció en «Pagadas». La reversión de la liquidación guardó el motivo, conservó el movimiento original y, tras otro arranque en frío, la factura reapareció en «Esperando pago» con $160.00 pagados.
+- La conciliación usa la base fijada al abrir la jornada. Una columna `Departamento` debe asignar cada VIN a Autos Nuevos, Seminuevos, HYP o Servicio. El VIN esperado y observado coincide cuando los campos de referencia informados son iguales. Un esperado sin captura es faltante. Una diferencia de datos en un VIN esperado es discrepancia. Un VIN observado fuera del departamento o ausente de la base es sobrante. Si algún VIN carece de asignación inequívoca, la app conserva la captura física sin calcular faltantes por área.
+- En una jornada ficticia de Servicio se verificaron una coincidencia, un faltante, un sobrante y una discrepancia. Android mostró el Excel en el selector de compartir. La hoja física conserva las cinco columnas habituales y la hoja de conciliación separa los resultados. También se abrió un XLS sin departamento y se verificó el aviso para captura física.
+- Pasaron TypeScript, ESLint, las seis pruebas de escritorio, las migraciones SQLite al esquema 8 y la compilación Release offline. Quedan abiertos los puntos 3 y 4.
 

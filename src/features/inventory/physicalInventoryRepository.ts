@@ -5,13 +5,15 @@ import { isValidVin, normalizeVin } from "./inventoryRepository";
 export const departments = ["AUTOS NUEVOS", "SEMINUEVOS", "HYP", "SERVICIO"] as const;
 export type Department = typeof departments[number];
 
-export type ReferencedVehicle = { vin: string; model: string; color: string; plate: string; conflicted: boolean };
+export type ReferencedVehicle = { vin: string; model: string; color: string; plate: string; conflicted: boolean; department: Department | null };
 export type VehicleReferenceSource = {
   id: string; filename: string; imported_at_utc: string; vehicle_count: number; invalid_rows: number;
 };
 export type PhysicalRound = { id: string; source_id: string; department: Department; started_at_utc: string; filename: string };
 export type VehicleInput = { vin: string; model: string; color: string; plate: string; observation: string };
 export type CapturedVehicle = VehicleInput & { reference_status: "FOUND" | "UNLISTED" | "CONFLICT"; captured_at_utc: string };
+export type ReconciliationStatus = "Coincide" | "Faltante" | "Sobrante" | "Discrepancia";
+export type ReconciliationRow = VehicleInput & { status: ReconciliationStatus };
 
 export function latestVehicleReference(db: SQLiteDatabase) {
   return db.getFirstAsync<VehicleReferenceSource>("SELECT * FROM vehicle_reference_sources ORDER BY rowid DESC LIMIT 1");
@@ -30,10 +32,10 @@ export async function storeVehicleReference(
       source.id, source.filename, source.imported_at_utc, source.vehicle_count, source.invalid_rows,
     );
     const insert = await tx.prepareAsync(
-      "INSERT INTO vehicle_reference_units (source_id, vin, model, color, plate, conflicted) VALUES (?, ?, ?, ?, ?, ?)",
+      "INSERT INTO vehicle_reference_units (source_id, vin, model, color, plate, conflicted, department) VALUES (?, ?, ?, ?, ?, ?, ?)",
     );
     try {
-      for (const unit of vehicles) await insert.executeAsync(source.id, unit.vin, unit.model, unit.color, unit.plate, Number(unit.conflicted));
+      for (const unit of vehicles) await insert.executeAsync(source.id, unit.vin, unit.model, unit.color, unit.plate, Number(unit.conflicted), unit.department);
     } finally {
       await insert.finalizeAsync();
     }
@@ -59,9 +61,37 @@ export async function startPhysicalRound(db: SQLiteDatabase, sourceId: string, d
 
 export function lookupPhysicalVin(db: SQLiteDatabase, roundId: string, vin: string) {
   return db.getFirstAsync<Omit<ReferencedVehicle, "conflicted"> & { conflicted: number }>(
-    "SELECT u.vin, u.model, u.color, u.plate, u.conflicted FROM vehicle_reference_units u JOIN physical_inventory_rounds r ON r.source_id = u.source_id WHERE r.id = ? AND u.vin = ?",
+    "SELECT u.vin, u.model, u.color, u.plate, u.conflicted, u.department FROM vehicle_reference_units u JOIN physical_inventory_rounds r ON r.source_id = u.source_id WHERE r.id = ? AND u.vin = ?",
     roundId, normalizeVin(vin),
   );
+}
+
+export async function reconcilePhysicalRound(db: SQLiteDatabase, round: PhysicalRound, captures: CapturedVehicle[]) {
+  const unassigned = await db.getFirstAsync<{ count: number }>(
+    "SELECT COUNT(*) AS count FROM vehicle_reference_units WHERE source_id = ? AND department IS NULL", round.source_id,
+  );
+  if (unassigned?.count) return { unassigned: unassigned.count, rows: null };
+  const expected = await db.getAllAsync<Omit<ReferencedVehicle, "conflicted"> & { conflicted: number }>(
+    `SELECT vin, model, color, plate, conflicted, department FROM vehicle_reference_units
+     WHERE source_id = ? AND department = ? ORDER BY vin`, round.source_id, round.department,
+  );
+  const captured = new Map(captures.map((vehicle) => [vehicle.vin, vehicle]));
+  const rows: ReconciliationRow[] = expected.map((unit) => {
+    const observed = captured.get(unit.vin);
+    if (!observed) return { ...unit, status: "Faltante", observation: "VIN esperado sin captura en esta jornada" };
+    captured.delete(unit.vin);
+    const normalize = (value: string) => value.normalize("NFC").trim().replace(/\s+/g, " ").toUpperCase();
+    const differences = ([["model", "Modelo"], ["color", "Color"], ["plate", "Placa"]] as const)
+      .filter(([field]) => unit[field] && normalize(observed[field]) !== normalize(unit[field]))
+      .map(([field, label]) => `${label} esperado: ${unit[field]}`);
+    const notes = [unit.conflicted ? "Datos distintos en la base" : "", ...differences, observed.observation].filter(Boolean);
+    return { ...observed, status: unit.conflicted || differences.length ? "Discrepancia" : "Coincide", observation: notes.join(" · ") };
+  });
+  for (const unit of captured.values()) {
+    const detail = unit.reference_status === "UNLISTED" ? "Sin registro en la base" : "VIN asignado a otro departamento";
+    rows.push({ ...unit, status: "Sobrante", observation: [detail, unit.observation].filter(Boolean).join(" · ") });
+  }
+  return { unassigned: 0, rows };
 }
 
 export function listPhysicalCaptures(db: SQLiteDatabase, roundId: string) {

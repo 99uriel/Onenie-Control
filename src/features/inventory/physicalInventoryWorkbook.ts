@@ -1,6 +1,6 @@
 import { read, utils, write, type CellObject } from "xlsx";
 import { isValidVin, normalizeVin } from "./inventoryRepository";
-import type { CapturedVehicle, Department, ReferencedVehicle } from "./physicalInventoryRepository";
+import { departments, type CapturedVehicle, type Department, type ReconciliationRow, type ReferencedVehicle } from "./physicalInventoryRepository";
 
 export const inventoryFileLimit = 15 * 1024 * 1024;
 const rowLimit = 30_000;
@@ -52,8 +52,9 @@ export function readInventoryWorkbook(bytes: Uint8Array) {
       throw new Error("Falta una columna de inventario.");
     };
     const positions = { vin: column("vin"), model: column("model"), color: column("color"), plate: column("plate") };
+    const departmentColumn = names.indexOf("DEPARTAMENTO");
 
-    const grouped = new Map<string, Record<typeof fields[number], Map<string, string>>>();
+    const grouped = new Map<string, Record<typeof fields[number], Map<string, string>> & { departments: Set<Department | null> }>();
     let invalidRows = 0;
     for (const row of rows.slice(headerRow + 1)) {
       if (!row) continue;
@@ -65,7 +66,10 @@ export function readInventoryWorkbook(bytes: Uint8Array) {
         continue;
       }
       const vin = normalizeVin(rawVin);
-      const previous = grouped.get(vin) ?? { model: new Map(), color: new Map(), plate: new Map() };
+      const previous = grouped.get(vin) ?? { model: new Map(), color: new Map(), plate: new Map(), departments: new Set<Department | null>() };
+      const rawDepartment = normalizeHeader(cellText(row[departmentColumn]));
+      const department = departments.find((name) => normalizeHeader(name) === rawDepartment) ?? null;
+      previous.departments.add(department);
       for (const field of fields) {
         const value = values[field];
         if (value && !previous[field].has(value.toUpperCase())) previous[field].set(value.toUpperCase(), value);
@@ -75,7 +79,9 @@ export function readInventoryWorkbook(bytes: Uint8Array) {
 
     const vehicles: ReferencedVehicle[] = Array.from(grouped, ([vin, values]) => {
       const single = (field: typeof fields[number]) => values[field].size === 1 ? values[field].values().next().value ?? "" : "";
-      return { vin, model: single("model"), color: single("color"), plate: single("plate"), conflicted: fields.some((field) => values[field].size > 1) };
+      return { vin, model: single("model"), color: single("color"), plate: single("plate"),
+        conflicted: fields.some((field) => values[field].size > 1),
+        department: values.departments.size === 1 ? values.departments.values().next().value ?? null : null };
     });
     if (!vehicles.length) throw new Error("La hoja no contiene VIN completos de 17 caracteres.");
     return { vehicles, invalidRows };
@@ -83,7 +89,7 @@ export function readInventoryWorkbook(bytes: Uint8Array) {
   throw new Error("No encontré una hoja con Modelo, Color1, Placas y Número de Serie (VIN).");
 }
 
-export function buildPhysicalInventoryExcel(department: Department, vehicles: CapturedVehicle[]) {
+export function buildPhysicalInventoryExcel(department: Department, vehicles: CapturedVehicle[], reconciliation?: ReconciliationRow[]) {
   const data = [["MODELO", "COLOR", "PLACA", "VIN", "OBSERVACIÓN"]];
   for (const vehicle of vehicles) {
     const referenceNote = vehicle.reference_status === "UNLISTED" ? "Sin registro en la base"
@@ -95,5 +101,13 @@ export function buildPhysicalInventoryExcel(department: Department, vehicles: Ca
   sheet["!autofilter"] = { ref: "A1:E" + data.length };
   const book = utils.book_new();
   utils.book_append_sheet(book, sheet, department);
+  if (reconciliation) {
+    const rows = [["ESTADO", ...data[0]], ...reconciliation.map((item) =>
+      [item.status, item.model, item.color, item.plate, item.vin, item.observation])];
+    const review = utils.aoa_to_sheet(rows);
+    review["!cols"] = [17, 30, 20, 17, 23, 68].map((wch) => ({ wch }));
+    review["!autofilter"] = { ref: "A1:F" + rows.length };
+    utils.book_append_sheet(book, review, "Conciliación");
+  }
   return new Uint8Array(write(book, { bookType: "xlsx", type: "array", compression: true }) as ArrayBuffer);
 }
