@@ -9,7 +9,10 @@ export type ReferencedVehicle = { vin: string; model: string; color: string; pla
 export type VehicleReferenceSource = {
   id: string; filename: string; imported_at_utc: string; vehicle_count: number; invalid_rows: number;
 };
-export type PhysicalRound = { id: string; source_id: string | null; department: Department; started_at_utc: string; filename: string | null };
+export type PhysicalRound = {
+  id: string; source_id: string | null; department: Department; started_at_utc: string;
+  closed_at_utc: string | null; filename: string | null;
+};
 export type VehicleInput = { vin: string; model: string; color: string; plate: string; observation: string };
 export type ReferenceStatus = "FOUND" | "UNLISTED" | "CONFLICT" | "NO_REFERENCE";
 export type CapturedVehicle = VehicleInput & { reference_status: ReferenceStatus; captured_at_utc: string };
@@ -67,11 +70,37 @@ export async function startPhysicalRound(db: SQLiteDatabase, sourceId: string | 
   return result.id;
 }
 
+export async function closePhysicalRound(db: SQLiteDatabase, roundId: string) {
+  await db.runAsync(
+    "UPDATE physical_inventory_rounds SET closed_at_utc = ? WHERE id = ? AND closed_at_utc IS NULL",
+    new Date().toISOString(), roundId,
+  );
+}
+
 export function lookupPhysicalVin(db: SQLiteDatabase, roundId: string, vin: string) {
   return db.getFirstAsync<Omit<ReferencedVehicle, "conflicted"> & { conflicted: number }>(
     "SELECT u.vin, u.model, u.color, u.plate, u.conflicted, u.department FROM vehicle_reference_units u JOIN physical_inventory_rounds r ON r.source_id = u.source_id WHERE r.id = ? AND u.vin = ?",
     roundId, normalizeVin(vin),
   );
+}
+
+export async function resolvePhysicalVin(db: SQLiteDatabase, round: PhysicalRound, raw: string) {
+  const vin = normalizeVin(raw);
+  if (isValidVin(vin)) return vin;
+  if (!/^[A-HJ-NPR-Z0-9]{8}$/.test(vin)) {
+    throw new Error("Escribe el VIN completo de 17 caracteres o sus últimos 8.");
+  }
+  if (!round.source_id) {
+    throw new Error("Esta jornada no tiene base de referencia. Escribe el VIN completo de 17 caracteres.");
+  }
+  const matches = await db.getAllAsync<{ vin: string }>(
+    "SELECT vin FROM vehicle_reference_units WHERE source_id = ? AND substr(vin, -8) = ? LIMIT 2",
+    round.source_id, vin,
+  );
+  if (matches.length === 1) return matches[0].vin;
+  throw new Error(matches.length
+    ? "Hay varios VIN con esos últimos 8 caracteres. Escribe el VIN completo."
+    : "No encontramos esos últimos 8 caracteres en la base. Escribe el VIN completo.");
 }
 
 export async function reconcilePhysicalRound(db: SQLiteDatabase, round: PhysicalRound, captures: CapturedVehicle[]) {
@@ -119,8 +148,15 @@ export async function savePhysicalCapture(db: SQLiteDatabase, roundId: string, i
        CASE WHEN r.source_id IS NULL THEN 'NO_REFERENCE' WHEN u.vin IS NULL THEN 'UNLISTED'
          WHEN u.conflicted = 1 THEN 'CONFLICT' ELSE 'FOUND' END, ?
      FROM physical_inventory_rounds r LEFT JOIN vehicle_reference_units u ON u.source_id = r.source_id AND u.vin = ?
-     WHERE r.id = ? ON CONFLICT(round_id, vin) DO NOTHING`,
+     WHERE r.id = ? AND r.closed_at_utc IS NULL ON CONFLICT(round_id, vin) DO NOTHING`,
     vin, input.model.trim(), input.color.trim(), input.plate.trim(), input.observation.trim(), new Date().toISOString(), vin, roundId,
   );
-  if (result.changes !== 1) throw new Error("Este VIN ya fue capturado en la jornada o la jornada ya no está disponible.");
+  if (result.changes !== 1) {
+    const round = await db.getFirstAsync<{ closed_at_utc: string | null }>(
+      "SELECT closed_at_utc FROM physical_inventory_rounds WHERE id = ?", roundId,
+    );
+    if (!round) throw new Error("La jornada ya no está disponible.");
+    if (round.closed_at_utc) throw new Error("La jornada está cerrada.");
+    throw new Error("Este VIN ya fue capturado en la jornada.");
+  }
 }

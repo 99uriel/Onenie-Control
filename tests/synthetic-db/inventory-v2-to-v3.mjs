@@ -102,7 +102,7 @@ try {
   `);
 
   await migrateDatabase(adapter);
-  assert.equal(db.prepare("PRAGMA user_version").get().user_version, 9);
+  assert.equal(db.prepare("PRAGMA user_version").get().user_version, 10);
   assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
   await migrateDatabase(adapter);
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name = 'inventory_sessions'").get().count, 1);
@@ -219,14 +219,14 @@ try {
       (id, sync_id, name, source_type, status, expected_snapshot_json, expected_snapshot_sha256, started_at_utc)
       VALUES ('legacy-session', 'legacy-sync', 'Jornada previa', 'SYNTHETIC_DEMO', 'CLOSED', '[]', 'synthetic-hash', '2026-11-23T00:00:00.000Z')`).run();
     await migrateDatabase(legacyAdapter);
-    assert.equal(legacyDb.prepare("PRAGMA user_version").get().user_version, 9);
+    assert.equal(legacyDb.prepare("PRAGMA user_version").get().user_version, 10);
     assert.equal(legacyDb.prepare("SELECT snapshot_sealed FROM inventory_sessions WHERE id = 'legacy-session'").get().snapshot_sealed, 1);
     await migrateDatabase(legacyAdapter);
     assert.throws(() => legacyDb.prepare("UPDATE inventory_sessions SET expected_snapshot_sha256 = 'changed' WHERE id = 'legacy-session'").run(), /immutable/);
   } finally {
     legacyDb.close();
   }
-  console.log("PASS: migración sintética v2→v9; snapshot sellado; conciliación MATCH/DISCREPANCIA/FALTANTE/SOBRANTE; duplicado sin eventos/cola; cierre; reasignación manual e historial transaccional.");
+  console.log("PASS: migración sintética v2→v10; snapshot sellado; conciliación MATCH/DISCREPANCIA/FALTANTE/SOBRANTE; duplicado sin eventos/cola; cierre; reasignación manual e historial transaccional.");
 } finally {
   Module._load = originalLoad;
   db.close();

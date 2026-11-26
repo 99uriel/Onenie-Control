@@ -23,7 +23,7 @@ const { migrateDatabase } = require("../../src/features/database/migrations.ts")
 const { readInventoryWorkbook, buildPhysicalInventoryExcel } = require("../../src/features/inventory/physicalInventoryWorkbook.ts");
 const {
   latestVehicleReference, storeVehicleReference, startPhysicalRound, lookupPhysicalVin, savePhysicalCapture, listPhysicalCaptures,
-  listPhysicalRounds, reconcilePhysicalRound,
+  closePhysicalRound, listPhysicalRounds, reconcilePhysicalRound, resolvePhysicalVin,
 } = require("../../src/features/inventory/physicalInventoryRepository.ts");
 const db = new DatabaseSync(":memory:");
 const transact = async (action) => {
@@ -96,31 +96,66 @@ db.exec(`
   INSERT INTO physical_inventory_captures VALUES ('v8-round','SYNTH000000000019','Modelo v8','Gris','ABC123',
     'Observación previa','UNLISTED','2026-11-01');
 `);
+await assert.rejects(migrateDatabase({
+  ...adapter,
+  execAsync: async (sql) => {
+    if (sql.includes("ADD COLUMN closed_at_utc")) throw new Error("Banco de prueba en esquema 9");
+    await adapter.execAsync(sql);
+  },
+}), /Banco de prueba en esquema 9/);
+db.exec(`
+  INSERT INTO physical_inventory_rounds VALUES ('v9-round',NULL,'SERVICIO','2026-11-02');
+  INSERT INTO physical_inventory_captures VALUES ('v9-round','SYNTH000000000011','Modelo v9','Blanco','','',
+    'NO_REFERENCE','2026-11-02');
+`);
 await migrateDatabase(adapter);
-assert.equal(db.prepare("PRAGMA user_version").get().user_version, 9);
+assert.equal(db.prepare("PRAGMA user_version").get().user_version, 10);
 assert.equal((await listPhysicalRounds(adapter)).find((item) => item.id === "v8-round").filename, "base-v8.xls");
 assert.equal((await listPhysicalCaptures(adapter, "v8-round"))[0].observation, "Observación previa");
 assert.equal((await listPhysicalCaptures(adapter, "v8-round"))[0].reference_status, "UNLISTED");
+assert.equal((await listPhysicalRounds(adapter)).find((item) => item.id === "v9-round").closed_at_utc, null);
+assert.equal((await listPhysicalCaptures(adapter, "v9-round"))[0].reference_status, "NO_REFERENCE");
 await assert.rejects(startPhysicalRound(adapter, "fuente-inexistente", "SERVICIO"), /Selecciona una base/);
 const noBaseId = await startPhysicalRound(adapter, null, "SERVICIO");
 const noBase = (await listPhysicalRounds(adapter)).find((item) => item.id === noBaseId);
 assert.equal(noBase.source_id, null);
 assert.equal(noBase.filename, null);
+assert.equal(await resolvePhysicalVin(adapter, noBase, known.toLowerCase()), known);
+await assert.rejects(resolvePhysicalVin(adapter, noBase, known.slice(-8)), /no tiene base/);
 const observed = { vin: known, model: "Modelo de campo", color: "Blanco", plate: "001ABC", observation: "Sin golpes" };
 await savePhysicalCapture(adapter, noBaseId, observed);
 await assert.rejects(savePhysicalCapture(adapter, noBaseId, observed), /ya fue capturado/);
 const noBaseCaptures = await listPhysicalCaptures(adapter, noBaseId);
 assert.deepEqual(noBaseCaptures.map(({ reference_status }) => reference_status), ["NO_REFERENCE"]);
 assert.deepEqual(await reconcilePhysicalRound(adapter, noBase, noBaseCaptures), { unassigned: 0, rows: null });
-const noBaseExport = xlsx.read(buildPhysicalInventoryExcel("SERVICIO", noBaseCaptures), { type: "array" });
+await closePhysicalRound(adapter, noBaseId);
+const closed = (await listPhysicalRounds(adapter)).find((item) => item.id === noBaseId);
+assert.ok(closed.closed_at_utc);
+await closePhysicalRound(adapter, noBaseId);
+assert.equal((await listPhysicalRounds(adapter)).find((item) => item.id === noBaseId).closed_at_utc, closed.closed_at_utc);
+await assert.rejects(savePhysicalCapture(adapter, noBaseId, { ...observed, vin: missing }), /jornada está cerrada/);
+const closedCaptures = await listPhysicalCaptures(adapter, noBaseId);
+assert.deepEqual(closedCaptures, noBaseCaptures);
+const noBaseExport = xlsx.read(buildPhysicalInventoryExcel("SERVICIO", closedCaptures), { type: "array" });
 assert.deepEqual(noBaseExport.SheetNames, ["SERVICIO"]);
 assert.deepEqual(xlsx.utils.sheet_to_json(noBaseExport.Sheets.SERVICIO, { header: 1 })[1],
   ["Modelo de campo", "Blanco", "001ABC", known, "Sin base de referencia · Sin golpes"]);
 const initial = await storeVehicleReference(adapter, "muestra.xls", vehicles, invalidRows);
 assert.equal((await listPhysicalRounds(adapter)).find((item) => item.id === noBaseId).source_id, null);
 const round = await startPhysicalRound(adapter, initial.id, "SERVICIO");
-const later = await storeVehicleReference(adapter, "actualizada.xls", vehicles.map((item) => ({ ...item, color: "Negro" })), 0);
+const duplicateSuffix = { ...vehicles.find((item) => item.vin === known), vin: "DEMOTEST000000011" };
+const mixedSuffix = { ...duplicateSuffix, vin: "SYNTH0000AB12CD34" };
+const later = await storeVehicleReference(adapter, "actualizada.xls",
+  [...vehicles.map((item) => ({ ...item, color: "Negro" })), duplicateSuffix, mixedSuffix], 0);
 assert.equal((await latestVehicleReference(adapter)).id, later.id);
+const referenceRound = (await listPhysicalRounds(adapter)).find((item) => item.id === round);
+const laterRound = { ...referenceRound, source_id: later.id };
+assert.equal(await resolvePhysicalVin(adapter, referenceRound, known.slice(-8)), known);
+assert.equal(await resolvePhysicalVin(adapter, laterRound, known), known);
+assert.equal(await resolvePhysicalVin(adapter, laterRound, "ab12cd34"), mixedSuffix.vin);
+await assert.rejects(resolvePhysicalVin(adapter, laterRound, known.slice(-8)), /varios VIN/);
+await assert.rejects(resolvePhysicalVin(adapter, referenceRound, missing.slice(-8)), /No encontramos/);
+await assert.rejects(resolvePhysicalVin(adapter, referenceRound, "1234567"), /17 caracteres o sus últimos 8/);
 assert.equal((await lookupPhysicalVin(adapter, round, known)).color, "Blanco");
 assert.equal(await lookupPhysicalVin(adapter, round, missing), null);
 await savePhysicalCapture(adapter, round, { vin: known, model: "Modelo Demo", color: "Blanco", plate: "001ABC", observation: "Confirmado" });
@@ -167,6 +202,8 @@ for (const unit of [
   { vin: outside, model: "Modelo fuera", color: "Negro", plate: "004ABC" },
   { vin: missing, model: "Manual", color: "", plate: "" },
 ]) await savePhysicalCapture(adapter, scopedId, { ...unit, observation: "" });
+await closePhysicalRound(adapter, scopedId);
+await assert.rejects(savePhysicalCapture(adapter, scopedId, { ...observed, vin: notCaptured }), /jornada está cerrada/);
 const scopedCaptures = await listPhysicalCaptures(adapter, scopedId);
 const review = await reconcilePhysicalRound(adapter, scopedRound, scopedCaptures);
 assert.deepEqual(Object.fromEntries(review.rows.map((item) => [item.vin, item.status])),
@@ -185,4 +222,4 @@ if (process.argv[3]) {
   const local = readInventoryWorkbook(fs.readFileSync(process.argv[3]));
   console.log("Archivo de referencia validado localmente. VIN únicos:", local.vehicles.length, "Filas omitidas:", local.invalidRows);
 }
-console.log("PASS inventario físico: XLS/XLSX, Color1, jornadas por área, base fija, VIN observado, exportación XLSX y resguardo local.");
+console.log("PASS inventario físico: migración, VIN completo y últimos 8, cierre, bloqueo de capturas y exportación XLSX.");

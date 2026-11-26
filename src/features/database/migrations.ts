@@ -1,6 +1,6 @@
 import type { SQLiteDatabase } from "expo-sqlite";
 
-const SCHEMA_VERSION = 9;
+const SCHEMA_VERSION = 10;
 
 const INITIAL_SCHEMA = `
 CREATE TABLE suppliers (
@@ -675,6 +675,14 @@ export async function migrateDatabase(db: SQLiteDatabase): Promise<void> {
         DROP TABLE physical_inventory_captures_v8;
         DROP TABLE physical_inventory_rounds_v8;
         PRAGMA user_version = 9;
+      `);
+    });
+  }
+  if (currentVersion < 10) {
+    await db.withTransactionAsync(async () => {
+      await db.execAsync(`
+        ALTER TABLE physical_inventory_rounds ADD COLUMN closed_at_utc TEXT;
+        PRAGMA user_version = 10;
       `);
     });
   }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, AppState, Modal, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Alert, AppState, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import * as Crypto from "expo-crypto";
 import * as DocumentPicker from "expo-document-picker";
@@ -12,8 +13,8 @@ import { Screen } from "./Screen";
 import { colors } from "../theme/tokens";
 import { isValidVin, normalizeVin } from "../features/inventory/inventoryRepository";
 import {
-  departments, latestVehicleReference, listPhysicalCaptures, listPhysicalRounds, lookupPhysicalVin, reconcilePhysicalRound, referenceNotes,
-  savePhysicalCapture, startPhysicalRound, storeVehicleReference,
+  closePhysicalRound, departments, latestVehicleReference, listPhysicalCaptures, listPhysicalRounds, lookupPhysicalVin,
+  reconcilePhysicalRound, referenceNotes, resolvePhysicalVin, savePhysicalCapture, startPhysicalRound, storeVehicleReference,
   type CapturedVehicle, type Department, type PhysicalRound, type ReferenceStatus, type VehicleInput, type VehicleReferenceSource,
 } from "../features/inventory/physicalInventoryRepository";
 import { buildPhysicalInventoryExcel, inventoryFileLimit, readInventoryWorkbook } from "../features/inventory/physicalInventoryWorkbook";
@@ -22,15 +23,25 @@ const card = { padding: 16, gap: 10, backgroundColor: colors.surface, borderColo
 const input = { padding: 12, minHeight: 44, borderColor: colors.border, borderWidth: 1, borderRadius: 10, color: colors.text } as const;
 const editableFields = [["model", "Modelo"], ["color", "Color"], ["plate", "Placa"], ["observation", "Observación"]] as const;
 type Draft = VehicleInput & { reference: ReferenceStatus };
+const zoomLevels = [0, 0.12, 0.25, 0.4, 0.6];
 
-function Button({ label, onPress, disabled }: { label: string; onPress: () => void; disabled?: boolean }) {
-  return <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={{ minHeight: 44, justifyContent: "center", opacity: disabled ? 0.45 : 1 }}>
-    <Text style={{ color: colors.accent, fontWeight: "600" }}>{label}</Text>
+function Button({ label, onPress, disabled, tone, selected }: {
+  label: string; onPress: () => void; disabled?: boolean; tone?: "accent" | "outline" | "success" | "pending"; selected?: boolean;
+}) {
+  const fill = tone === "accent" ? colors.accent : tone === "success" ? colors.success : tone === "pending" ? colors.pending : undefined;
+  return <Pressable accessibilityRole="button" accessibilityState={{ disabled, selected }} disabled={disabled} onPress={onPress}
+    style={[styles.button, tone && styles.boxed, tone && { backgroundColor: fill ?? colors.surface, borderColor: selected ? colors.accent : fill ?? colors.border },
+      disabled && { opacity: 0.45 }]}>
+    <Text style={{ color: fill ? colors.background : tone === "outline" && !selected ? colors.text : colors.accent, fontWeight: "700", textAlign: tone ? "center" : "left" }}>{label}</Text>
   </Pressable>;
 }
 
 function roundLabel(round: PhysicalRound) {
   return round.department + " · " + new Date(round.started_at_utc).toLocaleString("es-MX", { dateStyle: "short", timeStyle: "short" });
+}
+
+function roundStatus(round: PhysicalRound) {
+  return round.closed_at_utc ? "Jornada terminada" : "Jornada en curso";
 }
 
 export function PhysicalInventory({ onDemo }: { onDemo?: () => void }) {
@@ -50,19 +61,35 @@ export function PhysicalInventory({ onDemo }: { onDemo?: () => void }) {
   const [vin, setVin] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
   const [scanner, setScanner] = useState(false);
+  const [manual, setManual] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [torch, setTorch] = useState(false);
+  const [zoomStep, setZoomStep] = useState(0);
+  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const gate = useRef(false);
-  const acceptedScan = useRef(false);
+  const acceptingScan = useRef(false);
+  const scannerSession = useRef(0);
+  const selectedRoundId = useRef<string | null>(null);
+  const focused = useRef(false);
+
+  const closeScanner = useCallback(() => {
+    scannerSession.current += 1;
+    acceptingScan.current = false;
+    setScanner(false);
+    setDraft(null);
+    setVin("");
+  }, []);
 
   useEffect(() => {
     if (!scanner) return;
     const subscription = AppState.addEventListener("change", (state) => {
-      if (state !== "active") setScanner(false);
+      if (state === "background") closeScanner();
     });
     return () => subscription.remove();
-  }, [scanner]);
+  }, [scanner, closeScanner]);
 
   useEffect(() => {
     let active = true;
@@ -74,6 +101,7 @@ export function PhysicalInventory({ onDemo }: { onDemo?: () => void }) {
 
   const applyRound = useCallback(async (selected: PhysicalRound | null) => {
     const rows = selected ? await listPhysicalCaptures(db, selected.id) : [];
+    selectedRoundId.current = selected?.id ?? null;
     setRound(selected);
     setCaptures(rows);
     setVin("");
@@ -82,18 +110,22 @@ export function PhysicalInventory({ onDemo }: { onDemo?: () => void }) {
 
   useFocusEffect(useCallback(() => {
     let active = true;
+    focused.current = true;
+    setLoading(true);
     void Promise.all([latestVehicleReference(db), listPhysicalRounds(db)]).then(async ([latest, saved]) => {
-      const selected = saved.find((item) => item.id === round?.id) ?? saved[0] ?? null;
+      const selected = saved.find((item) => item.id === selectedRoundId.current) ?? saved[0] ?? null;
       const rows = selected ? await listPhysicalCaptures(db, selected.id) : [];
       if (active) {
+        selectedRoundId.current = selected?.id ?? null;
         setSource(latest);
         setRounds(saved);
         setRound(selected);
         setCaptures(rows);
       }
-    }).catch(() => { if (active) setError("No se pudo cargar el inventario local."); });
-    return () => { active = false; setScanner(false); };
-  }, [db, round?.id]));
+    }).catch(() => { if (active) setError("No se pudo cargar el inventario local."); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; focused.current = false; closeScanner(); };
+  }, [db, closeScanner]));
 
   const run = async (operation: () => Promise<void>) => {
     if (gate.current) return;
@@ -123,57 +155,109 @@ export function PhysicalInventory({ onDemo }: { onDemo?: () => void }) {
     }
   });
 
+  const openScanner = async () => {
+    setTorch(false);
+    setZoomStep(0);
+    setEditing(false);
+    setDraft(null);
+    setVin("");
+    const session = ++scannerSession.current;
+    let granted = false;
+    try {
+      const current = await getPermission();
+      granted = current.granted || (await requestPermission()).granted;
+    } catch { /* La entrada manual sigue disponible. */ }
+    if (!focused.current || scannerSession.current !== session) return;
+    acceptingScan.current = granted;
+    setManual(!granted);
+    setScanner(true);
+    if (!granted) setError("Cámara no disponible. Puedes teclear el VIN.");
+  };
+
   const createRound = (sourceId: string | null, selectedDepartment: Department) => void run(async () => {
     const id = await startPhysicalRound(db, sourceId, selectedDepartment);
     const saved = await listPhysicalRounds(db);
     setRounds(saved);
     await applyRound(saved.find((item) => item.id === id) ?? null);
     setDepartment(null);
+    if (focused.current) await openScanner();
   });
 
+  const selectedDepartment = department ?? (round?.closed_at_utc === null ? round.department : null);
+  const roundToResume = round?.closed_at_utc === null && round.department === selectedDepartment
+    ? round : rounds.find((item) => item.department === selectedDepartment && item.closed_at_utc === null);
+
   const startRound = (sourceId: string | null) => {
-    if (!department || gate.current) return;
+    if (!selectedDepartment || gate.current) return;
+    if (roundToResume) {
+      void run(async () => {
+        if (roundToResume.id !== round?.id) await applyRound(roundToResume);
+        setDepartment(null);
+        if (focused.current) await openScanner();
+      });
+      return;
+    }
     if (sourceId) {
-      createRound(sourceId, department);
+      createRound(sourceId, selectedDepartment);
       return;
     }
     Alert.alert("¿Estás seguro de empezar el inventario sin base de datos?",
       "Podrás capturar los vehículos y exportar el Excel. Esta jornada no tendrá conciliación.",
       [
         { text: "Cancelar", style: "cancel" },
-        { text: "Empezar sin base", onPress: () => createRound(null, department) },
+        { text: "Empezar sin base", onPress: () => createRound(null, selectedDepartment) },
       ]);
   };
 
-  const search = (raw: string) => void run(async () => {
-    if (!round) return;
-    const normalized = normalizeVin(raw);
-    setVin(normalized);
+  const finishRound = () => {
+    if (!round || round.closed_at_utc || gate.current) return;
+    Alert.alert("¿Terminar jornada?", roundLabel(round) + "\n\nLas capturas se conservarán y podrás exportarlas a Excel. Se bloquearán nuevas capturas en esta jornada.", [
+      { text: "Cancelar", style: "cancel" },
+      { text: "Terminar", style: "destructive", onPress: () => void run(async () => {
+        await closePhysicalRound(db, round.id);
+        const saved = await listPhysicalRounds(db);
+        setRounds(saved);
+        await applyRound(saved.find((item) => item.id === round.id) ?? null);
+        setDepartment(null);
+        setNotice("Jornada terminada.");
+      }) },
+    ]);
+  };
+
+  const search = (raw: string, fromCamera = false) => void run(async () => {
+    if (!round || round.closed_at_utc) return;
+    const session = scannerSession.current;
     setDraft(null);
-    if (!isValidVin(normalized)) throw new Error("Escribe o escanea un VIN completo de 17 caracteres.");
-    if (captures.some((item) => item.vin === normalized)) throw new Error("Este VIN ya fue capturado en la jornada.");
+    setEditing(false);
+    const scannedVin = normalizeVin(raw);
+    if (fromCamera && !isValidVin(scannedVin)) {
+      setManual(true);
+      setVin("");
+      throw new Error("El código no contiene un VIN completo. Puedes volver a escanear o teclear el VIN.");
+    }
+    const normalized = await resolvePhysicalVin(db, round, raw);
+    if (captures.some((item) => item.vin === normalized)) {
+      if (fromCamera) setManual(true);
+      throw new Error("Este VIN ya fue capturado en la jornada.");
+    }
     const found = round.source_id ? await lookupPhysicalVin(db, round.id, normalized) : null;
+    if (scannerSession.current !== session) return;
     setDraft({
       vin: normalized, model: found?.model ?? "", color: found?.color ?? "", plate: found?.plate ?? "", observation: "",
       reference: !round.source_id ? "NO_REFERENCE" : found?.conflicted ? "CONFLICT" : found ? "FOUND" : "UNLISTED",
     });
   });
 
-  const openScanner = () => void run(async () => {
-    const current = await getPermission();
-    const permission = current.granted ? current : await requestPermission();
-    if (!permission.granted) throw new Error("Activa el permiso de cámara o escribe el VIN.");
-    acceptedScan.current = false;
-    setScanner(true);
-  });
-
   const save = () => void run(async () => {
-    if (!round || !draft) return;
+    if (!round || round.closed_at_utc || !draft) return;
+    const session = scannerSession.current;
     await savePhysicalCapture(db, round.id, draft);
     setCaptures(await listPhysicalCaptures(db, round.id));
+    setNotice("Unidad guardada.");
+    if (scannerSession.current !== session) return;
     setDraft(null);
     setVin("");
-    setNotice("Unidad guardada.");
+    acceptingScan.current = !manual;
   });
 
   const share = () => {
@@ -199,53 +283,46 @@ export function PhysicalInventory({ onDemo }: { onDemo?: () => void }) {
     return result;
   }, { Coincide: 0, Faltante: 0, Sobrante: 0, Discrepancia: 0 });
 
+  const cameraVisible = scanner && !manual && !draft;
+  const scannerVersion = scannerSession.current;
+
   return <Screen>
     <Heading title="Inventario físico" />
     {onDemo ? <Button label="Abrir pruebas de escáner" onPress={onDemo} disabled={busy} /> : null}
     <View style={card}>
-      <Text style={{ color: colors.text, fontWeight: "700" }}>Nueva jornada</Text>
+      <Text style={styles.sectionTitle}>{round?.closed_at_utc === null ? "Jornada en curso" : "Nueva jornada"}</Text>
       <Text style={{ color: colors.muted }}>{source ? source.filename + " · " + source.vehicle_count + " VIN de referencia" : "Puedes empezar el conteo sin cargar un Excel."}</Text>
       {source && source.invalid_rows > 0 ? <Text style={{ color: colors.pending }}>{source.invalid_rows} filas omitidas por VIN incompleto o inválido.</Text> : null}
-      <Button label={source ? "Actualizar base de vehículos" : "Seleccionar base de vehículos"} onPress={importBase} disabled={busy} />
+      <Button label={source ? "Actualizar base de vehículos" : "Seleccionar base de vehículos"} onPress={importBase} disabled={busy || loading} />
       <Text style={{ color: colors.secondary }}>Departamento</Text>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         {departments.map((item) => <Pressable key={item} accessibilityRole="button"
-          accessibilityState={{ selected: department === item }} disabled={busy} onPress={() => setDepartment(item)}
-          style={{ borderWidth: 1, borderColor: department === item ? colors.accent : colors.border, borderRadius: 12, paddingHorizontal: 12, minHeight: 44, justifyContent: "center" }}>
-          <Text style={{ color: department === item ? colors.accent : colors.text }}>{item}</Text>
+          accessibilityState={{ selected: selectedDepartment === item, disabled: busy || loading }} disabled={busy || loading} onPress={() => setDepartment(item)}
+          style={[styles.button, styles.boxed, { borderColor: selectedDepartment === item ? colors.accent : colors.border,
+            backgroundColor: selectedDepartment === item ? colors.surfaceAlt : colors.surface }]}>
+          <Text style={{ color: selectedDepartment === item ? colors.accent : colors.text }}>{item}</Text>
         </Pressable>)}
       </View>
-      <Button label="Iniciar jornada" onPress={() => startRound(source?.id ?? null)} disabled={busy || !department} />
-      {source ? <Button label="Iniciar sin base de datos" onPress={() => startRound(null)} disabled={busy || !department} /> : null}
+      <View style={styles.actions}>
+        <View style={styles.action}><Button label="Iniciar" tone="accent" onPress={() => startRound(source?.id ?? null)} disabled={busy || loading || !selectedDepartment} /></View>
+        <View style={styles.action}><Button label="Terminar" tone="outline" onPress={finishRound} disabled={busy || loading || round?.closed_at_utc !== null} /></View>
+      </View>
+      {source && !roundToResume && selectedDepartment ? <Button label="Iniciar sin base de datos" onPress={() => startRound(null)} disabled={busy || loading} /> : null}
     </View>
-    {rounds.length ? <Button label="Elegir jornada guardada" onPress={() => setRoundPicker(true)} disabled={busy} /> : null}
     {round ? <>
       <View style={card}>
         <Text style={{ color: colors.text, fontWeight: "700" }}>{roundLabel(round)}</Text>
-        <Text style={{ color: colors.muted }}>{round.filename ?? referenceNotes.NO_REFERENCE} · {captures.length} unidades capturadas</Text>
-        <Button label="Escanear VIN" onPress={openScanner} disabled={busy} />
-        <TextInput accessibilityLabel="VIN" value={vin} onChangeText={(value) => { setVin(normalizeVin(value)); setDraft(null); }}
-          placeholder="VIN completo" placeholderTextColor={colors.muted} maxLength={17} autoCapitalize="characters" autoCorrect={false} editable={!busy} style={input} />
-        <Button label={round.source_id ? "Buscar VIN en la base" : "Capturar VIN"} onPress={() => search(vin)} disabled={busy || !vin} />
-        {draft ? <>
-          <Text style={{ color: draft.reference === "FOUND" ? colors.success : colors.pending }}>
-            {draft.reference === "NO_REFERENCE" ? "Sin base de referencia. Captura lo que observes en el vehículo."
-              : draft.reference === "UNLISTED" ? "Sin registro en la base. Captura lo que observes en el vehículo."
-              : draft.reference === "CONFLICT" ? "Hay datos distintos en la base. Completa lo que observes en el vehículo."
-                : "VIN encontrado. Confirma los datos del vehículo."}
-          </Text>
-          {editableFields.map(([key, label]) => <View key={key} style={{ gap: 4 }}>
-            <Text style={{ color: colors.secondary }}>{label}</Text>
-            <TextInput accessibilityLabel={label} value={draft[key]} editable={!busy} multiline={key === "observation"}
-              maxLength={key === "observation" ? 500 : 120} style={input}
-              onChangeText={(value) => setDraft((current) => current ? { ...current, [key]: value } : null)} />
-          </View>)}
-          <Button label="Confirmar unidad física" onPress={save} disabled={busy} />
-        </> : null}
-        {error ? <Text accessibilityRole="alert" style={{ color: colors.attention }}>{error}</Text> : null}
-        {notice ? <Text accessibilityLiveRegion="polite" style={{ color: colors.success }}>{notice}</Text> : null}
+        <Text style={{ color: colors.muted }}>{roundStatus(round)} · {captures.length} unidades capturadas</Text>
+        <Text style={{ color: colors.muted }}>{round.filename ?? referenceNotes.NO_REFERENCE}</Text>
       </View>
-      <View style={card}>
+      {captures.length > 0 || Boolean(reconciliation?.rows?.length) ? <View style={card}>
+        <Button label="Compartir o enviar Excel" onPress={share} disabled={busy || loading} />
+        {captures.slice(-5).reverse().map((item) => <View key={item.vin} style={styles.captureRow}>
+          <Text style={{ color: colors.text }}>{item.vin}{item.model ? " · " + item.model : ""}</Text>
+          {item.reference_status !== "FOUND" ? <Text style={{ color: colors.pending }}>{referenceNotes[item.reference_status]}</Text> : null}
+        </View>)}
+      </View> : null}
+      {round.source_id ? <View style={card}>
         <Text style={{ color: colors.text, fontWeight: "700" }}>Conciliación por departamento</Text>
         {counts ? <>
           <Text style={{ color: colors.secondary }}>
@@ -255,44 +332,144 @@ export function PhysicalInventory({ onDemo }: { onDemo?: () => void }) {
             <Text key={item.vin} style={{ color: colors.muted }}>{item.status} · {item.vin} · {item.observation}</Text>)}
           <Text style={{ color: colors.muted }}>El Excel incluye el detalle de la conciliación en otra hoja.</Text>
         </> : <Text style={{ color: colors.muted }}>
-          {!round.source_id ? "Esta jornada no tiene base de referencia para conciliar."
-            : currentReview && !reconciliation ? "No se pudo consultar la conciliación."
+          {currentReview && !reconciliation ? "No se pudo consultar la conciliación."
             : reconciliation ? "Falta un Departamento válido por VIN en la base. Puedes capturar y exportar las unidades observadas."
               : "Calculando conciliación…"}
         </Text>}
-      </View>
-      {captures.length > 0 || Boolean(reconciliation?.rows?.length) ? <View style={card}>
-        <Button label="Compartir o enviar Excel" onPress={share} disabled={busy} />
-        {captures.slice(-5).reverse().map((item) => <View key={item.vin} style={{ borderTopWidth: 1, borderTopColor: colors.border, paddingTop: 8 }}>
-          <Text style={{ color: colors.text }}>{item.vin}{item.model ? " · " + item.model : ""}</Text>
-          {item.reference_status !== "FOUND" ? <Text style={{ color: colors.pending }}>{referenceNotes[item.reference_status]}</Text> : null}
-        </View>)}
       </View> : null}
-    </> : error ? <Text accessibilityRole="alert" style={{ color: colors.attention }}>{error}</Text> : null}
+    </> : null}
+    {rounds.length > 1 ? <Button label="Elegir jornada guardada" onPress={() => setRoundPicker(true)} disabled={busy || loading} /> : null}
+    {!scanner && (error || notice) ? <Text accessibilityLiveRegion="polite" style={{ color: error ? colors.attention : colors.success }}>{error || notice}</Text> : null}
     {busy ? <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>Procesando…</Text> : null}
     <Modal visible={roundPicker} onRequestClose={() => setRoundPicker(false)} animationType="slide">
       <View style={{ flex: 1, paddingHorizontal: 20, paddingVertical: 36, backgroundColor: colors.background }}>
         <Heading title="Jornadas guardadas" />
-        <ScrollView>{rounds.map((item) => <Button key={item.id} label={roundLabel(item)} onPress={() => {
+        <ScrollView>{rounds.map((item) => <Button key={item.id} label={roundLabel(item) + " · " + roundStatus(item)} onPress={() => {
           setRoundPicker(false);
+          setDepartment(null);
           void run(() => applyRound(item));
         }} />)}</ScrollView>
         <Button label="Cerrar" onPress={() => setRoundPicker(false)} />
       </View>
     </Modal>
-    <Modal visible={scanner} onRequestClose={() => setScanner(false)} animationType="slide">
-      <View style={{ flex: 1, padding: 20, paddingTop: 36, gap: 14, backgroundColor: colors.background }}>
-        <Heading title="Escanear VIN" />
-        {scanner ? <CameraView facing="back" style={{ height: 380 }} barcodeScannerSettings={{ barcodeTypes: ["qr", "code39", "code128", "pdf417"] }}
-          onMountError={() => { setScanner(false); setError("No se pudo abrir la cámara. Puedes escribir el VIN."); }}
-          onBarcodeScanned={({ data }) => {
-            if (acceptedScan.current) return;
-            acceptedScan.current = true;
-            setScanner(false);
-            search(data);
-          }} /> : null}
-        <Button label="Cerrar escáner" onPress={() => setScanner(false)} />
-      </View>
+    <Modal visible={scanner} onRequestClose={closeScanner} animationType="slide">
+      <SafeAreaView style={styles.scannerScreen}>
+        <View style={styles.scannerHeader}>
+          <Heading title="Escanear VIN" />
+          <Pressable accessibilityRole="button" accessibilityLabel="Cerrar escáner" onPress={closeScanner} style={[styles.button, styles.boxed]}>
+            <Text style={{ color: colors.text, fontSize: 22 }}>×</Text>
+          </Pressable>
+        </View>
+        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.scannerContent}>
+          {cameraVisible ? <>
+            <View style={styles.preview}>
+              <CameraView facing="back" style={StyleSheet.absoluteFill} enableTorch={torch} zoom={zoomLevels[zoomStep]}
+                barcodeScannerSettings={{ barcodeTypes: ["qr", "code39", "code128", "pdf417"] }}
+                onMountError={() => {
+                  if (scannerSession.current !== scannerVersion) return;
+                  acceptingScan.current = false;
+                  setManual(true);
+                  setError("No se pudo abrir la cámara. Puedes teclear el VIN.");
+                }}
+                onBarcodeScanned={({ data }) => {
+                  if (gate.current || !acceptingScan.current || scannerSession.current !== scannerVersion) return;
+                  acceptingScan.current = false;
+                  search(data, true);
+                }} />
+              <View pointerEvents="none" style={styles.guide}>
+                <View style={[styles.corner, styles.topLeft]} /><View style={[styles.corner, styles.topRight]} />
+                <View style={[styles.corner, styles.bottomLeft]} /><View style={[styles.corner, styles.bottomRight]} />
+                <View style={styles.scanLine} />
+              </View>
+            </View>
+            <Text style={styles.centeredHint}>Apunta al QR o al código de barras del parabrisas. Si hay reflejo, cambia el ángulo.</Text>
+            <View style={styles.zoomControls}>
+              <Button label="Zoom −" tone="outline" onPress={() => setZoomStep(zoomStep - 1)} disabled={zoomStep === 0} />
+              <Text accessibilityLiveRegion="polite" style={styles.centeredHint}>Nivel {zoomStep + 1} de {zoomLevels.length}</Text>
+              <Button label="Zoom +" tone="outline" onPress={() => setZoomStep(zoomStep + 1)} disabled={zoomStep === zoomLevels.length - 1} />
+            </View>
+            <View style={styles.actions}>
+              <View style={styles.action}><Button label={torch ? "Linterna encendida" : "Linterna"} tone="outline" selected={torch} onPress={() => setTorch(!torch)} /></View>
+              <View style={styles.action}><Button label="Teclear VIN" tone="outline" disabled={busy} onPress={() => {
+                acceptingScan.current = false;
+                setManual(true);
+                setNotice("");
+              }} /></View>
+            </View>
+          </> : null}
+          {manual && !draft ? <View style={card}>
+            <Text style={styles.sectionTitle}>Teclear VIN</Text>
+            <Text style={{ color: colors.muted }}>{round?.source_id
+              ? "Escribe el VIN completo o sus últimos 8 caracteres."
+              : "Escribe el VIN completo de 17 caracteres."}</Text>
+            <TextInput accessibilityLabel="VIN" value={vin} onChangeText={(value) => setVin(normalizeVin(value))}
+              placeholder={round?.source_id ? "17 o últimos 8 caracteres" : "VIN completo"} placeholderTextColor={colors.muted}
+              maxLength={64} autoCapitalize="characters" autoCorrect={false} editable={!busy} returnKeyType="search" onSubmitEditing={() => search(vin)} style={input} />
+            <Button label={round?.source_id ? "Buscar VIN" : "Continuar"} tone="accent" onPress={() => search(vin)} disabled={busy || !vin} />
+            <Button label="Volver a escanear" onPress={() => void run(openScanner)} disabled={busy} />
+          </View> : null}
+          {draft ? <View style={card}>
+            <Text selectable style={styles.vin}>{draft.vin}</Text>
+            <Text style={{ color: draft.reference === "FOUND" ? colors.success : colors.pending }}>
+              {draft.reference === "FOUND" ? "Unidad encontrada en la base" : referenceNotes[draft.reference]}
+            </Text>
+            {draft.reference === "FOUND" && !editing ? <>
+              <Text style={styles.vehicleTitle}>{draft.model || "Modelo sin registrar"}</Text>
+              <View style={styles.actions}>
+                <View style={styles.action}><Text style={{ color: colors.muted }}>Color</Text><Text style={styles.unitValue}>{draft.color || "Sin registrar"}</Text></View>
+                <View style={styles.action}><Text style={{ color: colors.muted }}>Placa</Text><Text style={styles.unitValue}>{draft.plate || "Sin registrar"}</Text></View>
+              </View>
+              <Text style={styles.centeredHint}>¿Coincide con lo que ves?</Text>
+              <View style={styles.actions}>
+                <View style={styles.action}><Button label="Todo correcto" tone="success" onPress={save} disabled={busy} /></View>
+                <View style={styles.action}><Button label="Hay diferencia" tone="pending" onPress={() => setEditing(true)} disabled={busy} /></View>
+              </View>
+            </> : <>
+              {editableFields.map(([key, label]) => <View key={key} style={{ gap: 4 }}>
+                <Text style={{ color: colors.secondary }}>{label}</Text>
+                <TextInput accessibilityLabel={label} value={draft[key]} editable={!busy} multiline={key === "observation"}
+                  maxLength={key === "observation" ? 500 : 120} style={input}
+                  onChangeText={(value) => setDraft((current) => current ? { ...current, [key]: value } : null)} />
+              </View>)}
+              <Button label="Guardar unidad" tone="accent" onPress={save} disabled={busy} />
+            </>}
+            <Button label="Cambiar VIN" disabled={busy} onPress={() => {
+              acceptingScan.current = false;
+              setManual(true);
+              setDraft(null);
+              setVin("");
+              setError("");
+            }} />
+          </View> : null}
+          {error || notice ? <Text accessibilityLiveRegion="polite" style={{ color: error ? colors.attention : colors.success }}>{error || notice}</Text> : null}
+          {busy ? <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>Procesando…</Text> : null}
+        </ScrollView>
+      </SafeAreaView>
     </Modal>
   </Screen>;
 }
+
+const styles = StyleSheet.create({
+  sectionTitle: { color: colors.text, fontWeight: "700", fontSize: 16 },
+  button: { minHeight: 48, justifyContent: "center" },
+  boxed: { borderWidth: 1, borderColor: colors.border, borderRadius: 14, paddingHorizontal: 12 },
+  actions: { flexDirection: "row", gap: 10, marginTop: 4 },
+  action: { flex: 1 },
+  captureRow: { borderTopWidth: 1, borderTopColor: colors.border, paddingVertical: 10, gap: 3 },
+  scannerScreen: { flex: 1, backgroundColor: colors.background },
+  scannerHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 20, paddingVertical: 12 },
+  scannerContent: { paddingHorizontal: 20, paddingBottom: 24, gap: 12 },
+  preview: { width: "100%", aspectRatio: 1.25, maxHeight: 380, borderRadius: 20, overflow: "hidden", backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
+  guide: { position: "absolute", top: "20%", bottom: "20%", left: "10%", right: "10%", justifyContent: "center" },
+  corner: { position: "absolute", width: 30, height: 30, borderColor: colors.accent },
+  topLeft: { top: 0, left: 0, borderTopWidth: 3, borderLeftWidth: 3, borderTopLeftRadius: 12 },
+  topRight: { top: 0, right: 0, borderTopWidth: 3, borderRightWidth: 3, borderTopRightRadius: 12 },
+  bottomLeft: { bottom: 0, left: 0, borderBottomWidth: 3, borderLeftWidth: 3, borderBottomLeftRadius: 12 },
+  bottomRight: { bottom: 0, right: 0, borderBottomWidth: 3, borderRightWidth: 3, borderBottomRightRadius: 12 },
+  scanLine: { height: 2, backgroundColor: colors.accent },
+  centeredHint: { color: colors.secondary, textAlign: "center" },
+  zoomControls: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 12 },
+  vin: { color: colors.accent, fontWeight: "700", letterSpacing: 1 },
+  vehicleTitle: { color: colors.text, fontWeight: "700", fontSize: 23 },
+  unitValue: { color: colors.text, fontWeight: "600", marginTop: 4 },
+});
