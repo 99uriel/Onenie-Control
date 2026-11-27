@@ -10,6 +10,7 @@ import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.os.Build
 import android.util.Log
+import android.view.ViewGroup
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
@@ -39,6 +40,7 @@ import java.util.concurrent.TimeUnit
 
 @androidx.annotation.OptIn(ExperimentalCamera2Interop::class, ExperimentalGetImage::class)
 class InventoryCameraView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
+  override val shouldUseAndroidLayout = true
   private val onCameraReady by EventDispatcher()
   private val onCameraError by EventDispatcher()
   private val onBarcode by EventDispatcher()
@@ -61,7 +63,7 @@ class InventoryCameraView(context: Context, appContext: AppContext) : ExpoView(c
   private var exposureIndex = 0
 
   init {
-    addView(previewView)
+    addView(previewView, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
   }
 
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -70,7 +72,13 @@ class InventoryCameraView(context: Context, appContext: AppContext) : ExpoView(c
   }
 
   override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-    previewView.layout(0, 0, right - left, bottom - top)
+    val width = right - left
+    val height = bottom - top
+    previewView.measure(
+      MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+      MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY)
+    )
+    previewView.layout(0, 0, width, height)
   }
 
   override fun onAttachedToWindow() {
