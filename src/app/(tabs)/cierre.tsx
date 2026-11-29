@@ -5,7 +5,7 @@ import { useLocalSearchParams } from "expo-router";
 import { Screen } from "../../components/Screen";
 import { Heading } from "../../components/Heading";
 import { ClosingChecklistSkeleton, useDelayedLoading } from "../../components/LoadingSkeleton";
-import { colors } from "../../theme/tokens";
+import { colors, stackedCard } from "../../theme/tokens";
 import { periodLabel, validPeriodKey } from "../../features/database/periodLabels";
 import {
   addClosingCheck,
@@ -18,7 +18,6 @@ import {
   type ClosingCheck,
 } from "../../features/database/closingRepository";
 
-const card = { padding: 16, borderRadius: 18, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, gap: 12 } as const;
 
 function periodAtOffset(offset: number) {
   const date = new Date();
@@ -183,7 +182,7 @@ function ClosingScreen({ initialOffset, initiallyPending }: { initialOffset: num
       <View style={{ alignItems: "flex-end", gap: 4 }}><Text style={{ color: colors.muted, fontSize: 10.5, letterSpacing: 1 }}>{closed ? "MES CERRADO EL" : "PLAZO DE CIERRE"}</Text><Text style={{ color: closed ? colors.success : colors.pending, fontSize: 12 }}>{closed ? localTimestamp(closedAtUtc) : "Hasta el día 7 del siguiente"}</Text></View>
     </View>
 
-    <View style={card}>
+    <View style={stackedCard}>
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}><Text style={{ color: colors.muted, fontSize: 11, letterSpacing: 1.5 }}>AVANCE DEL CIERRE</Text><Text style={{ color: colors.secondary }}><Text style={{ fontSize: 22, fontWeight: "700", color: colors.text }}>{complete}</Text> de {checks.length} checks</Text></View>
       <View style={{ height: 7, borderRadius: 4, backgroundColor: colors.border, overflow: "hidden" }}><View style={{ height: "100%", width: `${checks.length ? complete / checks.length * 100 : 0}%`, backgroundColor: colors.accent }}/></View>
       {loading && checks.length > 0 ? <ActivityIndicator color={colors.accent}/> : null}

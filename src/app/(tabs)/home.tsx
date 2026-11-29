@@ -9,9 +9,8 @@ import { countPendingClosingChecks } from "../../features/database/closingReposi
 import { getHomePeriod, listHomePeriods, type HomePeriod, type HomePeriodOption } from "../../features/database/homePeriodRepository";
 import { pendingInvoiceFilters, type PendingInvoiceFilter } from "../../features/database/invoicePendingFilters";
 import { periodLabel } from "../../features/database/periodLabels";
-import { colors } from "../../theme/tokens";
+import { colors, card } from "../../theme/tokens";
 
-const card = { backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderRadius: 18, padding: 16 } as const;
 const ringLength = 2 * Math.PI * 44;
 
 function periodKeyForDate(date: Date) {

@@ -9,7 +9,7 @@ import { useSQLiteContext } from "expo-sqlite";
 import { Heading } from "../../components/Heading";
 import { PhysicalInventory } from "../../components/PhysicalInventory";
 import { Screen } from "../../components/Screen";
-import { colors } from "../../theme/tokens";
+import { colors, stackedCard } from "../../theme/tokens";
 import {
   closeInventorySession,
   createInventorySession,
@@ -23,7 +23,6 @@ import {
   type InventorySessionDetails,
 } from "../../features/inventory/inventoryRepository";
 
-const card = { padding: 16, borderRadius: 18, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, gap: 12 } as const;
 const field = { minHeight: 44, paddingHorizontal: 12, borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.background, color: colors.text, fontSize: 13 } as const;
 
 function localDate(value: string) {
@@ -277,7 +276,7 @@ function InventarioSintetico({ onExit }: { onExit: () => void }) {
     <Pressable accessibilityRole="button" onPress={onExit} style={{ minHeight: 44, justifyContent: "center" }}>
       <Text style={{ color: colors.accent }}>Volver al inventario físico</Text>
     </Pressable>
-    <View style={card}>
+    <View style={stackedCard}>
       <Label>MODO SINTÉTICO AISLADO</Label>
       <Text style={{ color: colors.muted, fontSize: 13, lineHeight: 19 }}>La fuente real de órdenes no existe en este checkout. Estos VIN y vehículos son ficticios; esta jornada no se mezcla con facturas ni pagos.</Text>
       {!details ? <>
@@ -296,7 +295,7 @@ function InventarioSintetico({ onExit }: { onExit: () => void }) {
       </>}
     </View>
 
-    {details?.session.status === "OPEN" ? <View style={card}>
+    {details?.session.status === "OPEN" ? <View style={stackedCard}>
       <Label>REGISTRAR UNIDAD FÍSICA</Label>
       <Pressable accessibilityRole="button" disabled={busy} onPress={() => void openScanner()} style={{ minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 12, borderWidth: 1, borderColor: colors.accent }}><Text style={{ color: colors.accent, fontWeight: "600" }}>▣  Leer QR o código de barras</Text></Pressable>
       {scannerError && scannerId === null ? <Text accessibilityRole="alert" style={{ color: colors.attention }}>{scannerError}</Text> : null}
@@ -318,7 +317,7 @@ function InventarioSintetico({ onExit }: { onExit: () => void }) {
       <Pressable accessibilityRole="button" disabled={busy || alreadyRegistered || !isValidVin(vin)} onPress={() => void saveScan()} style={{ minHeight: 46, alignItems: "center", justifyContent: "center", borderRadius: 13, backgroundColor: colors.accent, opacity: busy || alreadyRegistered || !isValidVin(vin) ? 0.5 : 1 }}><Text style={{ color: colors.background, fontWeight: "700" }}>{busy ? "Guardando…" : "Confirmar y guardar registro"}</Text></Pressable>
     </View> : null}
 
-    {details ? <View style={card}>
+    {details ? <View style={stackedCard}>
       <Label>CONCILIACIÓN</Label>
       {details.scans.length ? details.scans.map((scan) => <View key={scan.id} style={{ paddingVertical: 10, borderTopWidth: 1, borderTopColor: colors.border, gap: 4 }}><Text style={{ color: scan.result === "MATCHED" ? colors.success : scan.result === "DISCREPANCY" ? colors.pending : colors.secondary, fontSize: 12, fontWeight: "600" }}>{scan.result === "MATCHED" ? "Conciliado" : scan.result === "DISCREPANCY" ? "Con discrepancia" : "Sobrante"} · {scan.vin_normalized}</Text><Text style={{ color: colors.muted, fontSize: 11 }}>{[scan.observed_make, scan.observed_model, scan.observed_color, scan.observed_plates, scan.location].filter(Boolean).join(" · ") || "Sin observaciones adicionales"}</Text><Text style={{ color: colors.muted, fontSize: 10 }}>{localDate(scan.scanned_at_utc)}</Text></View>) : <Text style={{ color: colors.muted, fontSize: 12 }}>Aún no hay unidades registradas.</Text>}
       {details.summary.missing > 0 ? <View style={{ gap: 6, paddingTop: 8 }}><Label>UNIDADES FALTANTES</Label>{missingUnits.map((unit) => <Text key={unit.id} style={{ color: colors.attention, fontSize: 11 }}>{unit.vin_normalized} · {unit.make} {unit.model}</Text>)}</View> : null}

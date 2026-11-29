@@ -1,7 +1,8 @@
 import { useRef, useState } from "react";
-import { Alert, Pressable, Text, TextInput, View } from "react-native";
+import { Alert, Text, TextInput, View } from "react-native";
 import { useSQLiteContext } from "expo-sqlite";
-import { colors } from "../theme/tokens";
+import { colors, compactCard, input } from "../theme/tokens";
+import { Button } from "./Button";
 import { Heading } from "./Heading";
 import {
   compareOrderTotal, returnInvoice, savePurchaseOrder,
@@ -14,15 +15,7 @@ type Order = NonNullable<Awaited<ReturnType<typeof getPurchaseOrder>>>;
 const fields = { base: "Base", taxes: "Impuestos", withholdings: "Retenciones", total: "Total OC" } as const;
 type AmountKey = keyof typeof fields;
 const keys = Object.keys(fields) as AmountKey[];
-const inputStyle = { color: colors.text, borderWidth: 1, borderColor: colors.border, borderRadius: 10, padding: 12 };
 const money = (value: number) => (value / 100).toLocaleString("es-MX", { style: "currency", currency: "MXN" });
-
-function Action({ label, disabled, onPress }: { label: string; disabled: boolean; onPress: () => void }) {
-  return <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress}
-    style={{ minHeight: 44, justifyContent: "center", opacity: disabled ? 0.5 : 1 }}>
-    <Text style={{ color: colors.accent }}>{label}</Text>
-  </Pressable>;
-}
 
 export function InvoiceWorkflow({ id, total, currency, returnedReason, canReturn, order, onSaved }: {
   id: string; total: number; currency: string; returnedReason: string | null;
@@ -88,20 +81,20 @@ export function InvoiceWorkflow({ id, total, currency, returnedReason, canReturn
     }
   };
 
-  return <View style={{ padding: 16, borderRadius: 18, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, gap: 10 }}>
+  return <View style={compactCard}>
     <Heading title="Seguimiento de factura" />
     {returnedReason ? <Text selectable style={{ color: colors.text }}>Devuelta · {returnedReason}</Text> : null}
-    {canReturn && !returnVisible ? <Action label="Devolver factura" disabled={busy} onPress={() => setReturnVisible(true)} /> : null}
+    {canReturn && !returnVisible ? <Button tone="link" label="Devolver factura" disabled={busy} onPress={() => setReturnVisible(true)} /> : null}
     {canReturn && returnVisible ? <>
       <TextInput accessibilityLabel="Motivo de devolución" placeholder="Motivo de devolución" placeholderTextColor={colors.muted}
-        style={inputStyle} value={reason} onChangeText={setReason} maxLength={500} multiline editable={!busy} />
-      <Action label="Registrar devolución" disabled={busy || !reason.trim()} onPress={() => void run(async () => {
+        style={input} value={reason} onChangeText={setReason} maxLength={500} multiline editable={!busy} />
+      <Button tone="link" label="Registrar devolución" disabled={busy || !reason.trim()} onPress={() => void run(async () => {
         await returnInvoice(db, id, reason);
         setReturnVisible(false);
         setReason("");
         onSaved();
       })} />
-      <Action label="Cancelar devolución" disabled={busy} onPress={() => { setReturnVisible(false); setReason(""); setError(""); }} />
+      <Button tone="link" label="Cancelar devolución" disabled={busy} onPress={() => { setReturnVisible(false); setReason(""); setError(""); }} />
     </> : null}
     <Heading title="Orden de compra" />
     {order ? <>
@@ -115,13 +108,13 @@ export function InvoiceWorkflow({ id, total, currency, returnedReason, canReturn
       <Text style={{ color: colors.text }}>Total CFDI · {money(total)}</Text>
       {keys.map((key) => <View key={key} style={{ gap: 4 }}>
         <Text style={{ color: colors.text }}>{fields[key]}</Text>
-        <TextInput accessibilityLabel={fields[key]} keyboardType="decimal-pad" style={inputStyle}
+        <TextInput accessibilityLabel={fields[key]} keyboardType="decimal-pad" style={input}
           value={values[key]} editable={!busy} onChangeText={(value) => setValues((previous) => ({ ...previous, [key]: value }))} />
       </View>)}
-      <Action label="Guardar OC" disabled={busy} onPress={saveOrder} />
-      <Action label="Descartar selección" disabled={busy} onPress={() => { setDraft(null); setError(""); }} />
+      <Button tone="link" label="Guardar OC" disabled={busy} onPress={saveOrder} />
+      <Button tone="link" label="Descartar selección" disabled={busy} onPress={() => { setDraft(null); setError(""); }} />
     </> : currency === "MXN" ?
-      <Action label="Seleccionar PDF digital de la OC" disabled={busy} onPress={reviewOrder} /> :
+      <Button tone="link" label="Seleccionar PDF digital de la OC" disabled={busy} onPress={reviewOrder} /> :
       <Text style={{ color: colors.muted }}>La conciliación de la OC requiere una factura en MXN.</Text>}
     {busy ? <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>Procesando…</Text> : null}
     {error ? <Text accessibilityRole="alert" style={{ color: colors.pending }}>{error}</Text> : null}
